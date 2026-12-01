@@ -1,7 +1,12 @@
 {
   "$schema": "https://typedoc.org/schema.json",
   "entryPoints": ["dist/index.d.ts"],
-  "out": "/out/documentation",
+  "plugin": ["typedoc-plugin-markdown"],
+  // "out" would override "outputs", so the HTML output's path is set here
+  "outputs": [
+    { "name": "html", "path": "/out/documentation" },
+    { "name": "markdown", "path": "/out/markdown" }
+  ],
   "hideGenerator": true,
   "disableSources": true,
   "customCss": "theme.css",
