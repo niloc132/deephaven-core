@@ -41,35 +41,63 @@ public enum SpikeFormula {
         }
     },
     /** 16 terms, left-folded by javac's parser into nested plus/minus calls; probes inlining depth. */
-    F6("A * X + B * Y - A * 2 + X / 3 + B * X - Y * 1.5 + A + B * 3 - X * Y + A * B + X - Y + A * 4 - B * 5"
-            + " + X * 2.5 + Y / 2",
-            new String[] {"A", "B", "X", "Y"},
+    F6(f6Text(), new String[] {"A", "B", "X", "Y"},
             new Class<?>[] {int.class, int.class, double.class, double.class}) {
         @Override
         Expr expr() {
-            final Expr a = col(0, int.class);
-            final Expr b = col(1, int.class);
-            final Expr x = col(2, double.class);
-            final Expr y = col(3, double.class);
-            Expr e = call("multiply", a, x);
-            e = call("plus", e, call("multiply", b, y));
-            e = call("minus", e, call("multiply", a, lit(2, int.class)));
-            e = call("plus", e, call("divide", x, lit(3, int.class)));
-            e = call("plus", e, call("multiply", b, x));
-            e = call("minus", e, call("multiply", y, lit(1.5, double.class)));
-            e = call("plus", e, a);
-            e = call("plus", e, call("multiply", b, lit(3, int.class)));
-            e = call("minus", e, call("multiply", x, y));
-            e = call("plus", e, call("multiply", a, b));
-            e = call("plus", e, x);
-            e = call("minus", e, y);
-            e = call("plus", e, call("multiply", a, lit(4, int.class)));
-            e = call("minus", e, call("multiply", b, lit(5, int.class)));
-            e = call("plus", e, call("multiply", x, lit(2.5, double.class)));
-            e = call("plus", e, call("divide", y, lit(2, int.class)));
+            return f6Terms(call("multiply", col(0, int.class), col(2, double.class)));
+        }
+    },
+    /**
+     * F6's 16 terms four times over (64 terms, 115 QLFU calls), one left-folded chain: probes whether a much larger
+     * handle tree still inlines. Not in the pollution set, so the other formulas run as in earlier batches; no
+     * controls.
+     */
+    F7(f6Text() + " + " + f6Text() + " + " + f6Text() + " + " + f6Text(), new String[] {"A", "B", "X", "Y"},
+            new Class<?>[] {int.class, int.class, double.class, double.class}) {
+        @Override
+        Expr expr() {
+            Expr e = f6Terms(call("multiply", col(0, int.class), col(2, double.class)));
+            for (int rep = 1; rep < 4; ++rep) {
+                e = f6Terms(call("plus", e, call("multiply", col(0, int.class), col(2, double.class))));
+            }
             return e;
         }
     };
+
+    private static String f6Text() {
+        return "A * X + B * Y - A * 2 + X / 3 + B * X - Y * 1.5 + A + B * 3 - X * Y + A * B + X - Y + A * 4 - B * 5"
+                + " + X * 2.5 + Y / 2";
+    }
+
+    /** F6's terms after the first (A * X), applied to {@code e}, as javac's parser left-folds them. */
+    private static Expr f6Terms(Expr e) {
+        final Expr a = col(0, int.class);
+        final Expr b = col(1, int.class);
+        final Expr x = col(2, double.class);
+        final Expr y = col(3, double.class);
+        e = call("plus", e, call("multiply", b, y));
+        e = call("minus", e, call("multiply", a, lit(2, int.class)));
+        e = call("plus", e, call("divide", x, lit(3, int.class)));
+        e = call("plus", e, call("multiply", b, x));
+        e = call("minus", e, call("multiply", y, lit(1.5, double.class)));
+        e = call("plus", e, a);
+        e = call("plus", e, call("multiply", b, lit(3, int.class)));
+        e = call("minus", e, call("multiply", x, y));
+        e = call("plus", e, call("multiply", a, b));
+        e = call("plus", e, x);
+        e = call("minus", e, y);
+        e = call("plus", e, call("multiply", a, lit(4, int.class)));
+        e = call("minus", e, call("multiply", b, lit(5, int.class)));
+        e = call("plus", e, call("multiply", x, lit(2.5, double.class)));
+        e = call("plus", e, call("divide", y, lit(2, int.class)));
+        return e;
+    }
+
+    /** Formulas run first through the same variant when {@code pollute} is set. */
+    boolean inPollutionSet() {
+        return this != F7;
+    }
 
     final String text;
     final String[] columns;

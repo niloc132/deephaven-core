@@ -137,7 +137,7 @@ public class FormulaBenchmark {
 
         if (pollute) {
             for (final SpikeFormula other : SpikeFormula.values()) {
-                if (other == formula) {
+                if (other == formula || !other.inPollutionSet()) {
                     continue;
                 }
                 final FormulaBenchmark p = new FormulaBenchmark();
