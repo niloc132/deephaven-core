@@ -70,7 +70,7 @@ public class FormulaBenchmark {
     static final int OPS_CHUNKS = 64;
 
     public enum Variant {
-        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, S
+        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, S, M2F, M2T
     }
 
     @Param
@@ -309,6 +309,12 @@ public class FormulaBenchmark {
                 break;
             case S:
                 kernel = AsmKernels.create(f, AsmKernels.Mode.S);
+                break;
+            case M2F:
+                kernel = HandleKernels.shared(f);
+                break;
+            case M2T:
+                kernel = HandleKernels.template(f);
                 break;
             default:
                 throw new IllegalArgumentException(v.name());
