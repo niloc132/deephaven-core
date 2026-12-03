@@ -14,6 +14,8 @@ configurations {
 
 dependencies {
     // DH-24517 spike only: ASM for the bytecode formula variants in src/jmh.
+    // TODO BEFORE MERGE: remove with the spike benchmark. If a backend needs ASM, decide then whether it is an
+    // engine-table dependency (via libs.versions.toml) or a separate module (formula-language.md §8.3).
     jmhImplementation 'org.ow2.asm:asm:9.10.1'
 
     api project(':Util')
