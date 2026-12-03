@@ -16,21 +16,32 @@ final class MhLoops {
     private MhLoops() {}
 
     static MethodHandle loop(SpikeFormula f, Expr expr) throws ReflectiveOperationException {
+        return loop(f, expr, false);
+    }
+
+    /**
+     * @param ranged false: (chunks..., dest, int size), rows [0, size). true: (chunks..., dest, int start, int end),
+     *        rows [start, end).
+     */
+    static MethodHandle loop(SpikeFormula f, Expr expr, boolean ranged) throws ReflectiveOperationException {
         final MethodHandles.Lookup lookup = MethodHandles.publicLookup();
         final Class<?>[] types = f.types;
         final int n = types.length;
         final Class<?> rt = expr.type();
         final Class<?> destClass = writableChunkClass(rt);
 
-        // loop parameters A...: (C1..Cn, D, int size)
-        final Class<?>[] loopParams = new Class<?>[n + 2];
+        // loop parameters A...: (C1..Cn, D, int size) or (C1..Cn, D, int start, int end)
+        final Class<?>[] loopParams = new Class<?>[ranged ? n + 3 : n + 2];
         for (int k = 0; k < n; ++k) {
             loopParams[k] = chunkClass(types[k]);
         }
         loopParams[n] = destClass;
         loopParams[n + 1] = int.class;
+        if (ranged) {
+            loopParams[n + 2] = int.class;
+        }
         // body parameters: (int i, A...)
-        final Class<?>[] bodyParams = new Class<?>[n + 3];
+        final Class<?>[] bodyParams = new Class<?>[loopParams.length + 1];
         bodyParams[0] = int.class;
         System.arraycopy(loopParams, 0, bodyParams, 1, loopParams.length);
 
@@ -65,6 +76,15 @@ final class MhLoops {
         }
         body = MethodHandles.permuteArguments(body, MethodType.methodType(void.class, bodyParams), reorder);
 
+        if (ranged) {
+            final MethodHandle start = MethodHandles.dropArguments(
+                    MethodHandles.dropArguments(MethodHandles.identity(int.class), 0,
+                            Arrays.copyOfRange(loopParams, 0, n + 1)),
+                    n + 2, int.class);
+            final MethodHandle end = MethodHandles.dropArguments(MethodHandles.identity(int.class), 0,
+                    Arrays.copyOfRange(loopParams, 0, n + 2));
+            return MethodHandles.countedLoop(start, end, null, body);
+        }
         final MethodHandle iterations = MethodHandles.dropArguments(MethodHandles.identity(int.class), 0,
                 Arrays.copyOfRange(loopParams, 0, n + 1));
         return MethodHandles.countedLoop(iterations, null, body);

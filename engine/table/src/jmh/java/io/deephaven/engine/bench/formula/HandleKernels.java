@@ -35,6 +35,57 @@ final class HandleKernels {
         return loop.asType(MethodType.methodType(void.class, params)).asSpreader(0, Chunk[].class, n);
     }
 
+    /** (Chunk[], WritableChunk, int start, int end) -> void: the M2 loop over rows [start, end). */
+    static MethodHandle uniformRangedLoop(SpikeFormula f) throws ReflectiveOperationException {
+        final MethodHandle loop = MhLoops.loop(f, f.expr(), true);
+        final int n = f.types.length;
+        final Class<?>[] params = new Class<?>[n + 3];
+        Arrays.fill(params, 0, n, Chunk.class);
+        params[n] = WritableChunk.class;
+        params[n + 1] = int.class;
+        params[n + 2] = int.class;
+        return loop.asType(MethodType.methodType(void.class, params)).asSpreader(0, Chunk[].class, n);
+    }
+
+    /**
+     * M2B: M2F, but the shared class invokes the field-held loop handle once per block of {@code block} rows, so the
+     * number of non-constant invocations per chunk is CHUNK / block (block 1: once per row, like S).
+     */
+    static FormulaKernel blocked(SpikeFormula f, int block) throws ReflectiveOperationException {
+        return new BlockedHandleKernel(uniformRangedLoop(f), block);
+    }
+
+    static final class BlockedHandleKernel implements FormulaKernel {
+        private final MethodHandle mh;
+        private final int block;
+
+        BlockedHandleKernel(MethodHandle mh, int block) {
+            this.mh = mh;
+            this.block = block;
+        }
+
+        @Override
+        public Formula.FillContext makeFillContext(int chunkCapacity) {
+            return SpikeSupport.NO_CONTEXT;
+        }
+
+        @Override
+        public void applyFormulaChunk(Formula.FillContext context, WritableChunk<? super Values> destination,
+                Chunk<? extends Values>[] sources) {
+            final int size = destination.size();
+            try {
+                for (int start = 0; start < size; start += block) {
+                    mh.invokeExact((Chunk[]) sources, (WritableChunk) destination, start,
+                            Math.min(start + block, size));
+                }
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable t) {
+                throw new IllegalStateException(t);
+            }
+        }
+    }
+
     /** M2F: one class for every formula; the handle is an instance field, so not a JIT constant at the call site. */
     static FormulaKernel shared(SpikeFormula f) throws ReflectiveOperationException {
         return new SharedHandleKernel(uniformLoop(f));

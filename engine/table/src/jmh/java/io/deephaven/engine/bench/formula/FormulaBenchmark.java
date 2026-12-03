@@ -70,8 +70,12 @@ public class FormulaBenchmark {
     static final int OPS_CHUNKS = 64;
 
     public enum Variant {
-        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, S, M2F, M2T
+        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, S, M2F, M2T, M2B
     }
+
+    /** Rows per handle invocation for M2B. */
+    @Param({"4096"})
+    public int block;
 
     @Param
     public SpikeFormula formula;
@@ -222,6 +226,7 @@ public class FormulaBenchmark {
 
     private void copyData(final FormulaBenchmark from) {
         chunks = from.chunks;
+        block = from.block;
         a = from.a;
         b = from.b;
         x = from.x;
@@ -315,6 +320,9 @@ public class FormulaBenchmark {
                 break;
             case M2T:
                 kernel = HandleKernels.template(f);
+                break;
+            case M2B:
+                kernel = HandleKernels.blocked(f, block);
                 break;
             default:
                 throw new IllegalArgumentException(v.name());
