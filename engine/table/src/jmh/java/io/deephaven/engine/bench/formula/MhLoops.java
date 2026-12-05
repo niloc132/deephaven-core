@@ -1,3 +1,6 @@
+//
+// Copyright (c) 2016-2026 Deephaven Data Labs and Patent Pending
+//
 package io.deephaven.engine.bench.formula;
 
 import java.lang.invoke.MethodHandle;
@@ -49,7 +52,8 @@ final class MhLoops {
         final MethodHandle[] values = new MethodHandle[n];
         for (int k = 0; k < n; ++k) {
             final Class<?> erased = types[k].isPrimitive() ? types[k] : Object.class;
-            MethodHandle get = lookup.findVirtual(chunkClass(types[k]), "get", MethodType.methodType(erased, int.class));
+            MethodHandle get =
+                    lookup.findVirtual(chunkClass(types[k]), "get", MethodType.methodType(erased, int.class));
             get = get.asType(MethodType.methodType(types[k], chunkClass(types[k]), int.class));
             values[k] = MethodHandles.permuteArguments(get, MethodType.methodType(types[k], bodyParams), 1 + k, 0);
         }
