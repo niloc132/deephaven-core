@@ -1,0 +1,174 @@
+//
+// Copyright (c) 2016-2026 Deephaven Data Labs and Patent Pending
+//
+package io.deephaven.engine.table.impl.select;
+
+import io.deephaven.engine.context.QueryScope;
+import io.deephaven.engine.table.Table;
+import io.deephaven.engine.util.TableTools;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static io.deephaven.engine.util.TableTools.doubleCol;
+import static io.deephaven.engine.util.TableTools.intCol;
+import static io.deephaven.engine.util.TableTools.longCol;
+import static io.deephaven.util.QueryConstants.NULL_DOUBLE;
+import static io.deephaven.util.QueryConstants.NULL_INT;
+import static org.junit.Assert.assertEquals;
+
+/**
+ * Pins the operator semantics of the language (the QLFU operator methods): division, nulls, overflow onto the null
+ * sentinel, NaN comparisons. Each case runs with its operands as literals, columns and query-scope params, as a
+ * formula, as a {@link ConditionFilter}, and for booleans through {@code where}. Also pins literal promotion and
+ * unsigned hex, and asserts the {@code Long.MIN_VALUE} literal rejection the parser does not do yet.
+ */
+public class FormulaOperatorSemanticsTest extends FormulaBackendTestBase {
+
+    private static final Pattern OPERAND = Pattern.compile("\\$(7L|2L|NAN|ND|NI|MAX|7|2|0)");
+    private static final Map<String, String> LITERAL = Map.of("7L", "7L", "2L", "2L", "NAN", "Double.NaN",
+            "ND", "NULL_DOUBLE", "NI", "NULL_INT", "MAX", "Integer.MAX_VALUE", "7", "7", "2", "2", "0", "0");
+    private static final Map<String, String> COLUMN = Map.of("7L", "AL", "2L", "BL", "NAN", "D", "ND", "ND", "NI",
+            "N", "MAX", "M", "7", "A", "2", "B", "0", "Z");
+
+    @Before
+    public void params() {
+        QueryScope.addParam("a", 7);
+        QueryScope.addParam("b", 2);
+        QueryScope.addParam("z", 0);
+        QueryScope.addParam("n", NULL_INT);
+        QueryScope.addParam("m", Integer.MAX_VALUE);
+        QueryScope.addParam("al", 7L);
+        QueryScope.addParam("bl", 2L);
+        QueryScope.addParam("d", Double.NaN);
+        QueryScope.addParam("nd", NULL_DOUBLE);
+    }
+
+    private static Table source() {
+        return TableTools.newTable(intCol("A", 7), intCol("B", 2), intCol("Z", 0), intCol("N", NULL_INT),
+                intCol("M", Integer.MAX_VALUE), longCol("AL", 7L), longCol("BL", 2L), doubleCol("D", Double.NaN),
+                doubleCol("ND", NULL_DOUBLE));
+    }
+
+    /** {@code template} with its {@code $} operands as literals, then columns, then params. */
+    private static List<String> forms(final String template) {
+        final List<String> result = new ArrayList<>();
+        result.add(substitute(template, LITERAL::get));
+        result.add(substitute(template, COLUMN::get));
+        result.add(substitute(template, k -> COLUMN.get(k).toLowerCase()));
+        return result;
+    }
+
+    private static String substitute(final String template, final java.util.function.Function<String, String> f) {
+        final Matcher m = OPERAND.matcher(template);
+        final StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            m.appendReplacement(sb, f.apply(m.group(1)));
+        }
+        return m.appendTail(sb).toString();
+    }
+
+    private static void assertCase(final String template, final Class<?> type, final Object expected) {
+        assertForms(forms(template), type, expected);
+    }
+
+    private static void assertForms(final List<String> exprs, final Class<?> type, final Object expected) {
+        for (final String expr : exprs) {
+            assertEquals("type of " + expr, type, formulaType(source(), expr));
+            assertFormulaAndFilter(source(), expr, expected);
+            if (expected instanceof Boolean) {
+                final List<Long> kept = (Boolean) expected ? List.of(0L) : List.of();
+                assertEquals("where " + expr, kept, positions(source().update("__Pos = ii").where(expr)));
+            }
+        }
+    }
+
+    private static List<Long> positions(final Table t) {
+        final List<Long> result = new ArrayList<>();
+        t.getRowSet().forAllRowKeys(k -> result.add(t.getColumnSource("__Pos").getLong(k)));
+        return result;
+    }
+
+    @Test
+    public void division() {
+        assertCase("$7 / $2", double.class, 3.5);
+        assertCase("$7L / $2L", double.class, 3.5);
+        assertCase("$7 / $0", double.class, Double.POSITIVE_INFINITY);
+        assertCase("$7 % $2", int.class, 1);
+    }
+
+    @Test
+    public void nullComparisons() {
+        assertCase("$NI < 5", Boolean.class, true);
+        assertCase("$NI > 5", Boolean.class, false);
+        assertCase("$NI == $NI", Boolean.class, true);
+        assertCase("$ND < 5.0", Boolean.class, true);
+    }
+
+    // Unary minus on a param is in unaryMinusOnBoxedOperand.
+    @Test
+    public void nullArithmetic() {
+        assertCase("$NI + 1", int.class, null);
+        assertForms(forms("-$NI").subList(0, 2), int.class, null);
+    }
+
+    // Fails until the parser handles a boxed operand of unary minus: today it hits an internal assertion
+    // ("asserted ret.equals(result)") for Integer, Long and Double params and boxed casts. 0 - x works.
+    @Test
+    public void unaryMinusOnBoxedOperand() {
+        assertForms(List.of("-a", "-(a)", "-(Integer) 7"), int.class, -7);
+        assertForms(List.of("-n"), int.class, null);
+        assertForms(List.of("-al"), long.class, -7L);
+    }
+
+    // Overflow wraps; landing on NULL_INT reads as null.
+    @Test
+    public void overflow() {
+        assertCase("$MAX + 1", int.class, null);
+        assertCase("$MAX * 2", int.class, -2);
+    }
+
+    // NaN compares false with anything, null included.
+    @Test
+    public void nanComparisons() {
+        assertCase("$NAN == $NAN", Boolean.class, false);
+        assertCase("$NAN != $NAN", Boolean.class, true);
+        for (final String op : List.of("<", ">")) {
+            assertCase("$NAN " + op + " 5.0", Boolean.class, false);
+            assertCase("$NAN " + op + " $ND", Boolean.class, false);
+        }
+    }
+
+    // Documented in the parser: out-of-range int literals become long, and hex int literals are unsigned.
+    @Test
+    public void literalPromotion() {
+        final Table source = TableTools.emptyTable(1);
+        for (final Object[] c : new Object[][] {{"-2147483648", -2147483648L}, {"2147483648", 2147483648L},
+                {"0xFFFFFFFF", 4294967295L}, {"0x80000000", 2147483648L}}) {
+            assertEquals("type of " + c[0], long.class, formulaType(source, (String) c[0]));
+            assertFormulaAndFilter(source, (String) c[0], c[1]);
+        }
+    }
+
+    // Every spelling of Long.MIN_VALUE is NULL_LONG, so the parser must reject it and say so. Fails until step 4: today
+    // the decimal form is a javac error and the hex and binary forms are accepted.
+    @Test
+    public void longMinValueLiteralsRejectedNamingNullLong() {
+        final Table source = TableTools.emptyTable(1);
+        final List<String> failures = new ArrayList<>();
+        for (final String literal : List.of("-9223372036854775808L", "0x8000000000000000L",
+                "0b1000000000000000000000000000000000000000000000000000000000000000L")) {
+            try {
+                assertFormulaAndFilterThrow(source, literal, RuntimeException.class, "NULL_LONG");
+            } catch (final AssertionError e) {
+                failures.add(e.getMessage());
+            }
+        }
+        assertEquals(List.of(), failures);
+    }
+}
