@@ -82,6 +82,11 @@ public abstract class FormulaBackendTestBase {
         return values;
     }
 
+    /** The column type of {@code expr} as a column formula over {@code source}. */
+    protected static Class<?> formulaType(final Table source, final String expr) {
+        return source.update("R = " + expr).getDefinition().getColumn("R").getDataType();
+    }
+
     /** The row positions of {@code source} kept by {@code predicate} as a {@link ConditionFilter}. */
     protected static List<Long> filterPositions(final Table source, final String predicate) {
         final Table kept = source.update("__Pos = ii").where(ConditionFilter.createConditionFilter(predicate));
