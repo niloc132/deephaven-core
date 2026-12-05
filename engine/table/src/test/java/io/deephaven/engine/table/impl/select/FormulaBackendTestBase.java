@@ -152,17 +152,23 @@ public abstract class FormulaBackendTestBase {
         return failure("filter " + predicate, () -> filterPositions(source, predicate));
     }
 
-    /** Asserts {@code failure}'s cause chain holds a {@code causeType} whose message contains {@code messagePart}. */
+    /**
+     * Asserts {@code failure}'s cause chain holds some {@code causeType} whose message contains {@code messagePart}.
+     */
     protected static void assertCause(final String what, final Throwable failure,
             final Class<? extends Throwable> causeType, final String messagePart) {
+        Throwable sameType = null;
         for (Throwable t = failure; t != null; t = t.getCause()) {
             if (causeType.isInstance(t)) {
                 if (String.valueOf(t.getMessage()).contains(messagePart)) {
                     return;
                 }
-                throw new AssertionError(what + ": " + causeType.getSimpleName() + " message lacks \"" + messagePart
-                        + "\": " + t.getMessage(), failure);
+                sameType = sameType == null ? t : sameType;
             }
+        }
+        if (sameType != null) {
+            throw new AssertionError(what + ": " + causeType.getSimpleName() + " message lacks \"" + messagePart
+                    + "\": " + sameType.getMessage(), failure);
         }
         throw new AssertionError(what + ": expected a " + causeType.getSimpleName() + " in the cause chain", failure);
     }
