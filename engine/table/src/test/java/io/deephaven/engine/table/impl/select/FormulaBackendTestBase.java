@@ -89,7 +89,15 @@ public abstract class FormulaBackendTestBase {
 
     /** The row positions of {@code source} kept by {@code predicate} as a {@link ConditionFilter}. */
     protected static List<Long> filterPositions(final Table source, final String predicate) {
-        final Table kept = source.update("__Pos = ii").where(ConditionFilter.createConditionFilter(predicate));
+        return positions(source.update("__Pos = ii").where(ConditionFilter.createConditionFilter(predicate)));
+    }
+
+    /** The row positions of {@code source} kept by {@code where(filter)}, whichever filter the string becomes. */
+    protected static List<Long> wherePositions(final Table source, final String filter) {
+        return positions(source.update("__Pos = ii").where(filter));
+    }
+
+    private static List<Long> positions(final Table kept) {
         final ColumnSource<?> pos = kept.getColumnSource("__Pos");
         final List<Long> positions = new ArrayList<>();
         kept.getRowSet().forAllRowKeys(k -> positions.add(pos.getLong(k)));

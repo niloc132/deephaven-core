@@ -7,7 +7,6 @@ import io.deephaven.engine.table.Table;
 import io.deephaven.engine.util.TableTools;
 import org.junit.Test;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static io.deephaven.engine.util.TableTools.stringCol;
@@ -60,14 +59,8 @@ public class FormulaLiteralEscapesTest extends FormulaBackendTestBase {
     @Test
     public void matchFilterDoesNotDecode() {
         for (final String op : List.of("==", "in")) {
-            assertEquals(List.of(1L), positions(strings().update("__Pos = ii").where("S " + op + " `a\\nb`")));
-            assertEquals(List.of(3L), positions(strings().update("__Pos = ii").where("S " + op + " `\\u0041`")));
+            assertEquals(List.of(1L), wherePositions(strings(), "S " + op + " `a\\nb`"));
+            assertEquals(List.of(3L), wherePositions(strings(), "S " + op + " `\\u0041`"));
         }
-    }
-
-    private static List<Long> positions(final Table t) {
-        final List<Long> result = new ArrayList<>();
-        t.getRowSet().forAllRowKeys(k -> result.add(t.getColumnSource("__Pos").getLong(k)));
-        return result;
     }
 }

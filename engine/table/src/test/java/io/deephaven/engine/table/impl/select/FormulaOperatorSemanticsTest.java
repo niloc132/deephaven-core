@@ -83,15 +83,9 @@ public class FormulaOperatorSemanticsTest extends FormulaBackendTestBase {
             assertFormulaAndFilter(source(), expr, expected);
             if (expected instanceof Boolean) {
                 final List<Long> kept = (Boolean) expected ? List.of(0L) : List.of();
-                assertEquals("where " + expr, kept, positions(source().update("__Pos = ii").where(expr)));
+                assertEquals("where " + expr, kept, wherePositions(source(), expr));
             }
         }
-    }
-
-    private static List<Long> positions(final Table t) {
-        final List<Long> result = new ArrayList<>();
-        t.getRowSet().forAllRowKeys(k -> result.add(t.getColumnSource("__Pos").getLong(k)));
-        return result;
     }
 
     @Test
