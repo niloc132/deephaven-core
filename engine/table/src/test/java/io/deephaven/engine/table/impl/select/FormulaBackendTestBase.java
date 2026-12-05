@@ -93,7 +93,8 @@ public abstract class FormulaBackendTestBase {
 
     /**
      * Asserts {@code expr} gives {@code expected} as a column formula, and the same values inside a
-     * {@link ConditionFilter}. A {@code Boolean} expression is also checked as the predicate itself.
+     * {@link ConditionFilter}. A {@code Boolean} expression without nulls is also checked as the predicate itself; a
+     * null predicate result throws in a filter today, so tests assert that case separately.
      */
     protected static void assertFormulaAndFilter(final Table source, final String expr, final Object... expected) {
         final List<Object> values = formulaValues(source, expr);
@@ -106,7 +107,7 @@ public abstract class FormulaBackendTestBase {
         assertEquals("filter java.util.Objects.equals((" + expr + "), R)", all,
                 filterPositions(source.update("R = " + expr), "java.util.Objects.equals((" + expr + "), R)"));
 
-        if (values.stream().allMatch(v -> v == null || v instanceof Boolean)) {
+        if (values.stream().allMatch(v -> v instanceof Boolean)) {
             final List<Long> kept = new ArrayList<>();
             for (int i = 0; i < values.size(); i++) {
                 if (Boolean.TRUE.equals(values.get(i))) {
@@ -123,26 +124,51 @@ public abstract class FormulaBackendTestBase {
      */
     protected static RuntimeException assertFormulaAndFilterThrow(final Table source, final String expr,
             final Class<? extends Throwable> causeType) {
-        final RuntimeException formulaFailure = assertThrowsWithCause("formula " + expr, causeType,
-                () -> formulaValues(source, expr));
-        assertThrowsWithCause("filter " + expr, causeType,
-                () -> filterPositions(source, "java.util.Objects.equals((" + expr + "), null)"));
+        return assertFormulaAndFilterThrow(source, expr, causeType, "");
+    }
+
+    /** As above, and the cause's message contains {@code messagePart} in both. */
+    protected static RuntimeException assertFormulaAndFilterThrow(final Table source, final String expr,
+            final Class<? extends Throwable> causeType, final String messagePart) {
+        final RuntimeException formulaFailure = formulaFailure(source, expr);
+        assertCause("formula " + expr, formulaFailure, causeType, messagePart);
+        final String predicate = "java.util.Objects.equals((" + expr + "), null)";
+        assertCause("filter " + predicate, filterFailure(source, predicate), causeType, messagePart);
         return formulaFailure;
     }
 
-    private static RuntimeException assertThrowsWithCause(final String what, final Class<? extends Throwable> causeType,
-            final Runnable action) {
+    /** The exception {@code expr} throws as a column formula over {@code source}. */
+    protected static RuntimeException formulaFailure(final Table source, final String expr) {
+        return failure("formula " + expr, () -> formulaValues(source, expr));
+    }
+
+    /** The exception {@code predicate} throws as a {@link ConditionFilter} over {@code source}. */
+    protected static RuntimeException filterFailure(final Table source, final String predicate) {
+        return failure("filter " + predicate, () -> filterPositions(source, predicate));
+    }
+
+    /** Asserts {@code failure}'s cause chain holds a {@code causeType} whose message contains {@code messagePart}. */
+    protected static void assertCause(final String what, final Throwable failure,
+            final Class<? extends Throwable> causeType, final String messagePart) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (causeType.isInstance(t)) {
+                if (String.valueOf(t.getMessage()).contains(messagePart)) {
+                    return;
+                }
+                throw new AssertionError(what + ": " + causeType.getSimpleName() + " message lacks \"" + messagePart
+                        + "\": " + t.getMessage(), failure);
+            }
+        }
+        throw new AssertionError(what + ": expected a " + causeType.getSimpleName() + " in the cause chain", failure);
+    }
+
+    private static RuntimeException failure(final String what, final Runnable action) {
         try {
             action.run();
         } catch (final RuntimeException e) {
-            for (Throwable t = e; t != null; t = t.getCause()) {
-                if (causeType.isInstance(t)) {
-                    return e;
-                }
-            }
-            throw new AssertionError(what + ": expected a " + causeType.getSimpleName() + " in the cause chain", e);
+            return e;
         }
-        fail(what + ": expected a " + causeType.getSimpleName() + ", nothing thrown");
+        fail(what + ": nothing thrown");
         return null;
     }
 }
