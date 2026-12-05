@@ -18,8 +18,8 @@ import java.util.Arrays;
 
 /**
  * DH-24517 spike: a whole-loop MethodHandle adapted to one uniform type, (Chunk[], WritableChunk, int) -> void, so that
- * a single hand-written class can run any formula. M2F holds it in an instance field of one shared class; M2T defines a
- * precompiled template class as a hidden class per formula, holding it in a static final read from class data.
+ * a single hand-written class can run any formula. SM2F holds it in an instance field of one shared class; SM2T defines
+ * a precompiled template class as a hidden class per formula, holding it in a static final read from class data.
  */
 final class HandleKernels {
     static final MethodType UNIFORM = MethodType.methodType(void.class, Chunk[].class, WritableChunk.class, int.class);
@@ -51,8 +51,8 @@ final class HandleKernels {
     }
 
     /**
-     * M2B: M2F, but the shared class invokes the field-held loop handle once per block of {@code block} rows, so the
-     * number of non-constant invocations per chunk is CHUNK / block (block 1: once per row, like S).
+     * SM2B: SM2F, but the shared class invokes the field-held loop handle once per block of {@code block} rows, so the
+     * number of non-constant invocations per chunk is CHUNK / block (block 1: once per row).
      */
     static FormulaKernel blocked(SpikeFormula f, int block) throws ReflectiveOperationException {
         return new BlockedHandleKernel(uniformRangedLoop(f), block);
@@ -89,12 +89,12 @@ final class HandleKernels {
         }
     }
 
-    /** M2F: one class for every formula; the handle is an instance field, so not a JIT constant at the call site. */
+    /** SM2F: one class for every formula; the handle is an instance field, so not a JIT constant at the call site. */
     static FormulaKernel shared(SpikeFormula f) throws ReflectiveOperationException {
         return new SharedHandleKernel(uniformLoop(f));
     }
 
-    /** M2T: the same template bytes defined as a hidden class per formula, the handle as its class data. */
+    /** SM2T: the same template bytes defined as a hidden class per formula, the handle as its class data. */
     static FormulaKernel template(SpikeFormula f) throws ReflectiveOperationException {
         final MethodHandles.Lookup hidden =
                 MethodHandles.lookup().defineHiddenClassWithClassData(TEMPLATE_BYTES, uniformLoop(f), true);

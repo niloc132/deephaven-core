@@ -14,7 +14,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 
 /**
- * DH-24517 spike (M2T): never loaded as itself. {@link HandleKernels#template} reads these bytes and defines them as a
+ * DH-24517 spike (SM2T): never loaded as itself. {@link HandleKernels#template} reads these bytes and defines them as a
  * hidden class once per formula, so each copy's {@link #MH} is a static final constant with that formula's loop.
  */
 public final class HandleKernelTemplate implements FormulaKernel {

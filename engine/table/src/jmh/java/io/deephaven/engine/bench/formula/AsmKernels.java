@@ -26,8 +26,6 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.StringConcatFactory;
 import java.lang.reflect.Method;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.objectweb.asm.Opcodes.*;
@@ -47,16 +45,13 @@ final class AsmKernels {
         /** M1, but a hidden class whose clinit reads the handle with MethodHandles.classData. */
         M1H,
         /** One invokeExact per chunk on a static final MethodHandle that is the whole loop. */
-        M2,
-        /** Per row, invokeExact on an instance field; one class per shape, shared across formulas. */
-        S
+        M2
     }
 
     private static final AtomicInteger COUNTER = new AtomicInteger();
     private static final String PKG = "io/deephaven/engine/bench/formula/";
     private static final String MH = Type.getInternalName(MethodHandle.class);
     private static final String MH_DESC = Type.getDescriptor(MethodHandle.class);
-    private static final Map<String, Class<?>> SHARED = new HashMap<>();
 
     private AsmKernels() {}
 
@@ -85,19 +80,6 @@ final class AsmKernels {
                         .defineHiddenClassWithClassData(bytes, expr.toHandle(f.types), true);
                 return (FormulaKernel) hidden.lookupClass().getDeclaredConstructor().newInstance();
             }
-            case S: {
-                final String key = shapeKey(f);
-                Class<?> c;
-                synchronized (SHARED) {
-                    c = SHARED.get(key);
-                    if (c == null) {
-                        c = defineNormal(generate(f, expr, mode, PKG + "S_" + key + "_" + next()));
-                        SHARED.put(key, c);
-                    }
-                }
-                return (FormulaKernel) c.getDeclaredConstructor(MethodHandle.class)
-                        .newInstance(expr.toHandle(f.types));
-            }
             default:
                 throw new IllegalArgumentException(mode.name());
         }
@@ -105,14 +87,6 @@ final class AsmKernels {
 
     private static int next() {
         return COUNTER.incrementAndGet();
-    }
-
-    private static String shapeKey(SpikeFormula f) {
-        final StringBuilder sb = new StringBuilder();
-        for (final Class<?> t : f.types) {
-            sb.append(Type.getDescriptor(t).charAt(0));
-        }
-        return sb.append('_').append(Type.getDescriptor(f.resultType()).charAt(0)).toString();
     }
 
     /** Each generated class gets its own loader, as javac's do in BatchClassLoader. */
@@ -209,19 +183,10 @@ final class AsmKernels {
 
         // constructor
         {
-            final String desc = mode == Mode.S ? "(" + MH_DESC + ")V" : "()V";
-            if (mode == Mode.S) {
-                cw.visitField(ACC_PRIVATE | ACC_FINAL, "mh", MH_DESC, null, null).visitEnd();
-            }
-            final MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "<init>", desc, null, null);
+            final MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
             mv.visitCode();
             mv.visitVarInsn(ALOAD, 0);
             mv.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-            if (mode == Mode.S) {
-                mv.visitVarInsn(ALOAD, 0);
-                mv.visitVarInsn(ALOAD, 1);
-                mv.visitFieldInsn(PUTFIELD, name, "mh", MH_DESC);
-            }
             mv.visitInsn(RETURN);
             mv.visitMaxs(0, 0);
             mv.visitEnd();
@@ -295,7 +260,7 @@ final class AsmKernels {
         final Label tryStart = new Label();
         final Label tryEnd = new Label();
         final Label handler = new Label();
-        final boolean wrapLoop = mode == Mode.A2 || mode == Mode.M1 || mode == Mode.M1H || mode == Mode.S;
+        final boolean wrapLoop = mode == Mode.A2 || mode == Mode.M1 || mode == Mode.M1H;
         if (wrapLoop) {
             mv.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
             mv.visitLabel(tryStart);
@@ -336,14 +301,8 @@ final class AsmKernels {
                 emitExpr(mv, expr, valueLocal, types);
                 break;
             case M1:
-            case M1H:
-            case S: {
-                if (mode == Mode.S) {
-                    mv.visitVarInsn(ALOAD, 0);
-                    mv.visitFieldInsn(GETFIELD, name, "mh", MH_DESC);
-                } else {
-                    mv.visitFieldInsn(GETSTATIC, name, "MH", MH_DESC);
-                }
+            case M1H: {
+                mv.visitFieldInsn(GETSTATIC, name, "MH", MH_DESC);
                 for (int k = 0; k < types.length; ++k) {
                     mv.visitVarInsn(Type.getType(types[k]).getOpcode(ILOAD), valueLocal[k]);
                 }

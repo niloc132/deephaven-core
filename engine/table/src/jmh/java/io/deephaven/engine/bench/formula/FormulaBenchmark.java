@@ -73,10 +73,10 @@ public class FormulaBenchmark {
     static final int OPS_CHUNKS = 64;
 
     public enum Variant {
-        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, S, M2F, M2T, M2B
+        C0, C1, C2, J0, J1A, J1, A1, A2, M1, M1H, M2, SM2F, SM2T, SM2B
     }
 
-    /** Rows per handle invocation for M2B. */
+    /** Rows per handle invocation for SM2B. */
     @Param({"4096"})
     public int block;
 
@@ -315,16 +315,13 @@ public class FormulaBenchmark {
             case M2:
                 kernel = AsmKernels.create(f, AsmKernels.Mode.M2);
                 break;
-            case S:
-                kernel = AsmKernels.create(f, AsmKernels.Mode.S);
-                break;
-            case M2F:
+            case SM2F:
                 kernel = HandleKernels.shared(f);
                 break;
-            case M2T:
+            case SM2T:
                 kernel = HandleKernels.template(f);
                 break;
-            case M2B:
+            case SM2B:
                 kernel = HandleKernels.blocked(f, block);
                 break;
             default:
