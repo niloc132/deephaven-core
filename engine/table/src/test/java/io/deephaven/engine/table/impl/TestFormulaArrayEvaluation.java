@@ -1330,21 +1330,36 @@ public class TestFormulaArrayEvaluation {
         final String yPlus1 = shiftColName("Y", 1);
         final String bMinus1 = shiftColName("B", -1);
         final String[][] formulas = new String[][] {
+                {"- -Y_[i-1]", " - -" + yMinus1},
+                {"Y_[i-1] + - -X", yMinus1 + " +  - -X"},
                 {"abs(Y_[i-1])", "abs(" + yMinus1 + ")"},
                 {"Math.max(Y_[i-1], Y_[ii+1])", "Math.max(" + yMinus1 + ", " + yPlus1 + ")"},
                 {"Y_[i-1].hashCode()", yMinus1 + ".hashCode()"},
                 {"(long) Y_[i-1]", "(long) " + yMinus1},
-                {"-Y_[i-1]", "-" + yMinus1},
+                {"-Y_[i-1]", " -" + yMinus1},
                 {"!B_[i-1]", "!" + bMinus1},
                 {"new Long(Y_[i-1])", "new Long(" + yMinus1 + ")"},
                 {"Y_[i-1].length", yMinus1 + ".length"},
                 {"new long[] { Y_[i-1] }", "new long[] { " + yMinus1 + " }"},
-                {"abs((long) -Y_[i-1])", "abs((long) -" + yMinus1 + ")"},
+                {"abs((long) -Y_[i-1])", "abs((long)  -" + yMinus1 + ")"},
                 {"abs(Y_[i-k])", "abs(Y_[i - k])"},
         };
         for (final String[] formulaPair : formulas) {
             Assert.assertEquals(formulaPair[0], formulaPair[1],
                     ShiftedColumnsFactory.convertToShiftedFormula(formulaPair[0]));
+        }
+    }
+
+    @Test
+    public void dh24653_doubleNegationStaticUpdate() {
+        final String[][] formulas = new String[][] {
+                {"R = - -X_[i-1]", "R = - -P"},
+                {"R = X_[i-1] + - -X", "R = P + - -X"},
+        };
+        final Table source = emptyTable(3).update("X = (int) ii + 1");
+        for (final String[] formulaPair : formulas) {
+            final Table expected = source.update("P = X_[i-1]").update(formulaPair[1]).dropColumns("P");
+            assertTableEquals(formulaPair[0], expected, source.update(formulaPair[0]));
         }
     }
 
