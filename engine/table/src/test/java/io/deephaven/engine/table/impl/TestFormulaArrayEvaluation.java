@@ -1323,4 +1323,90 @@ public class TestFormulaArrayEvaluation {
 
         TstUtils.validate("", en);
     }
+
+    @Test
+    public void dh24653_convertNestedToShiftedFormula() {
+        final String yMinus1 = shiftColName("Y", -1);
+        final String yPlus1 = shiftColName("Y", 1);
+        final String bMinus1 = shiftColName("B", -1);
+        final String[][] formulas = new String[][] {
+                {"abs(Y_[i-1])", "abs(" + yMinus1 + ")"},
+                {"Math.max(Y_[i-1], Y_[ii+1])", "Math.max(" + yMinus1 + ", " + yPlus1 + ")"},
+                {"Y_[i-1].hashCode()", yMinus1 + ".hashCode()"},
+                {"(long) Y_[i-1]", "(long) " + yMinus1},
+                {"-Y_[i-1]", "-" + yMinus1},
+                {"!B_[i-1]", "!" + bMinus1},
+                {"new Long(Y_[i-1])", "new Long(" + yMinus1 + ")"},
+                {"Y_[i-1].length", yMinus1 + ".length"},
+                {"new long[] { Y_[i-1] }", "new long[] { " + yMinus1 + " }"},
+                {"abs((long) -Y_[i-1])", "abs((long) -" + yMinus1 + ")"},
+                {"abs(Y_[i-k])", "abs(Y_[i - k])"},
+        };
+        for (final String[] formulaPair : formulas) {
+            Assert.assertEquals(formulaPair[0], formulaPair[1],
+                    ShiftedColumnsFactory.convertToShiftedFormula(formulaPair[0]));
+        }
+    }
+
+    @Test
+    public void dh24653_nestedShiftedColumnUpdateTicking() {
+        final String[][] formulas = new String[][] {
+                {"R = abs(X_[i-1])", "R = abs(P)"},
+                {"R = (long) X_[i-1]", "R = (long) P"},
+                {"R = -X_[i-1]", "R = -P"},
+                {"R = X_[i-1] + abs(X_[i-1])", "R = P + abs(P)"},
+        };
+        final QueryTable source = TstUtils.testRefreshingTable(i(10, 20, 30).toTracking(), intCol("X", 1, 2, 3));
+        final List<Table> actual = new LinkedList<>();
+        final List<Table> expected = new LinkedList<>();
+        for (final String[] formulaPair : formulas) {
+            actual.add(source.update(formulaPair[0]));
+            expected.add(source.update("P = X_[i-1]").update(formulaPair[1]).dropColumns("P"));
+        }
+        assertNestedShiftTicking(source, formulas, actual, expected);
+    }
+
+    @Test
+    public void dh24653_nestedShiftedColumnWhereTicking() {
+        final String[][] filters = new String[][] {
+                {"abs(X_[i-1]) == X - 1", "abs(P) == X - 1"},
+                {"(long) X_[i-1] == X - 1", "(long) P == X - 1"},
+                {"-X_[i-1] == 1 - X", "-P == 1 - X"},
+        };
+        final QueryTable source = TstUtils.testRefreshingTable(i(10, 20, 30).toTracking(), intCol("X", 1, 2, 3));
+        final List<Table> actual = new LinkedList<>();
+        final List<Table> expected = new LinkedList<>();
+        for (final String[] filterPair : filters) {
+            actual.add(source.where(filterPair[0]));
+            expected.add(source.update("P = X_[i-1]").where(filterPair[1]).dropColumns("P"));
+        }
+        assertNestedShiftTicking(source, filters, actual, expected);
+    }
+
+    /**
+     * Adds a row above all others, then removes it, so every existing row changes position each step; after each step
+     * each actual table must match its expected table.
+     */
+    private static void assertNestedShiftTicking(
+            final QueryTable source, final String[][] formulas, final List<Table> actual, final List<Table> expected) {
+        final ControlledUpdateGraph updateGraph = ExecutionContext.getContext().getUpdateGraph().cast();
+        updateGraph.runWithinUnitTestCycle(() -> {
+            addToTable(source, i(5), intCol("X", 0));
+            source.notifyListeners(i(5), i(), i());
+        });
+        assertNestedShiftTablesEqual("after adding a row at the top", formulas, actual, expected);
+
+        updateGraph.runWithinUnitTestCycle(() -> {
+            removeRows(source, i(5));
+            source.notifyListeners(i(), i(5), i());
+        });
+        assertNestedShiftTablesEqual("after removing the top row", formulas, actual, expected);
+    }
+
+    private static void assertNestedShiftTablesEqual(
+            final String step, final String[][] formulas, final List<Table> actual, final List<Table> expected) {
+        for (int ii = 0; ii < formulas.length; ++ii) {
+            assertTableEquals(formulas[ii][0] + " " + step, expected.get(ii), actual.get(ii));
+        }
+    }
 }
