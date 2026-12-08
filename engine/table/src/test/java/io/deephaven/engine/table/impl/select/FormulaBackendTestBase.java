@@ -181,7 +181,8 @@ public abstract class FormulaBackendTestBase {
         throw new AssertionError(what + ": expected a " + causeType.getSimpleName() + " in the cause chain", failure);
     }
 
-    private static RuntimeException failure(final String what, final Runnable action) {
+    /** The exception {@code action} throws; fails naming {@code what} if it throws nothing. */
+    protected static RuntimeException failure(final String what, final Runnable action) {
         try {
             action.run();
         } catch (final RuntimeException e) {
