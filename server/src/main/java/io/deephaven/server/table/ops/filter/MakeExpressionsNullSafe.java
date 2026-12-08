@@ -21,7 +21,7 @@ import static io.deephaven.server.table.ops.filter.NormalizeFilterUtil.doOr;
 /**
  * Rewrites logical expressions into an actual version that does what would be expected. Right now this is just
  * equalsIgnoreCase and its negation, to support null values.
- *
+ * <p>
  * Note that some of the branches here should not be needed (such as reference.equalsIgnoreCase("literal")) as they
  * should be replaced by a MatchFilter instead, but this may not be fully implemented, so we are defensively leaving
  * these cases in place for now.
@@ -44,6 +44,11 @@ public class MakeExpressionsNullSafe extends AbstractNormalizeFilters {
             throw new IllegalStateException("Unrecognized case sensitivity " + caseSensitivity);
         }
 
+        final Condition equal = nullSafeEqualsIgnoreCase(lhs, rhs);
+        return operation == CompareCondition.CompareOperation.NOT_EQUALS ? doInvert(equal) : equal;
+    }
+
+    private static Condition nullSafeEqualsIgnoreCase(Value lhs, Value rhs) {
         // if lhs is not a reference, we aren't worried about null, can emit the safe call without a null check
         Condition equalsIgnoreCase = doInvoke("equalsIgnoreCase", lhs, Collections.singletonList(rhs));
         if (lhs.hasLiteral()) {
