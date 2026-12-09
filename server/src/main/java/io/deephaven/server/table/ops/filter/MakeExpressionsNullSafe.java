@@ -3,11 +3,13 @@
 //
 package io.deephaven.server.table.ops.filter;
 
+import com.google.rpc.Code;
 import io.deephaven.proto.backplane.grpc.CaseSensitivity;
 import io.deephaven.proto.backplane.grpc.CompareCondition;
 import io.deephaven.proto.backplane.grpc.Condition;
 import io.deephaven.proto.backplane.grpc.Reference;
 import io.deephaven.proto.backplane.grpc.Value;
+import io.deephaven.proto.util.Exceptions;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -42,6 +44,11 @@ public class MakeExpressionsNullSafe extends AbstractNormalizeFilters {
         }
         if (caseSensitivity != CaseSensitivity.IGNORE_CASE) {
             throw new IllegalStateException("Unrecognized case sensitivity " + caseSensitivity);
+        }
+        if (operation != CompareCondition.CompareOperation.EQUALS
+                && operation != CompareCondition.CompareOperation.NOT_EQUALS) {
+            throw Exceptions.statusRuntimeException(Code.INVALID_ARGUMENT,
+                    "Case-insensitive comparison supports only EQUALS and NOT_EQUALS, not " + operation);
         }
 
         final Condition equal = nullSafeEqualsIgnoreCase(lhs, rhs);
