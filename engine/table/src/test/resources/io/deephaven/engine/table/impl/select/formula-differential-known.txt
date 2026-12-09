@@ -1,0 +1,6 @@
+# Disagreements FormulaDifferentialTest reports but does not fail on, awaiting a decision: "kind | expression".
+# For expressions no classifier in the test recognizes. Remove a line once the expression agrees.
+
+# The parser types `c ? 0 : 'z'` as int; javac, inside the filter's Objects.equals, as char (formula-language.md
+# §4.12 item 11, pinned in FormulaConditionalTypingTest).
+conditional-typing | (bz ? 0 : 'z')
