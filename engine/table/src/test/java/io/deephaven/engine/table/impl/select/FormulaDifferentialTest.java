@@ -409,7 +409,8 @@ public class FormulaDifferentialTest {
                     final String expression = batch.get(j);
                     final String value = "R" + j;
                     final Object kept = filterResult(withValues, "java.util.Objects.equals((" + expression + "), "
-                            + value + ") || (isNull((" + expression + ")) && isNull(" + value + "))");
+                            + value + ") || (isNull((java.lang.Object) (" + expression + ")) && isNull(" + value
+                            + "))");
                     if (!all.equals(kept)) {
                         findings.add(new Finding(name(), expression,
                                 "formula " + formulas.get(expression) + " / equality filter kept " + kept,
