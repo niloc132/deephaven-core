@@ -333,9 +333,14 @@ public class FormulaDifferentialTest {
             final Map<String, Outcome> kernel = formulaOutcomes(source, expressions, true);
             final List<Finding> findings = new ArrayList<>();
             for (final String expression : expressions) {
-                if (!javac.get(expression).agreesWith(kernel.get(expression))) {
-                    findings.add(new Finding(name(), expression,
-                            "javac " + javac.get(expression) + " / kernel " + kernel.get(expression), null));
+                final Outcome j = javac.get(expression);
+                final Outcome k = kernel.get(expression);
+                if (!j.agreesWith(k)) {
+                    final boolean mixedArrays = j.rejection == null && k.rejection != null
+                            && k.rejectionDetail
+                                    .contains("VectorColumnWrapper cannot be cast to class io.deephaven.vector.");
+                    findings.add(new Finding(name(), expression, "javac " + j + " / kernel " + k,
+                            mixedArrays ? KERNEL_MIXED_ARRAYS : null));
                 }
             }
             return findings;
@@ -343,10 +348,20 @@ public class FormulaDifferentialTest {
     }
 
     /**
+     * Kernel formulas reading column arrays of two element types throw ClassCastException where javac formulas work
+     * ({@code I_[0] + D_[0]}). Wrong, but permitted for now; kernels get no new work (Colin, 2026-12-11).
+     */
+    static final String KERNEL_MIXED_ARRAYS = "kernel-mixed-column-arrays";
+
+    /**
      * A formula against the same expression inside a filter. Without row errors, the filter comparing the expression
      * with the formula's value (equal, or both null) keeps every row, and a {@code Boolean} expression without nulls
      * keeps exactly its true rows. With row errors, the filter throws one of the same root exceptions. A rejected
-     * formula is a rejected filter.
+     * formula is a rejected filter, or a filter that throws the same root exception while filtering: a formula can fail
+     * when it is created (a constant expression is evaluated eagerly) where the filter fails on the first row.
+     * <p>
+     * Same exception is agreement here. Comparing against new code (step 5), confirmed valid behavior where javac threw
+     * is an acceptable replacement.
      */
     static final class FormulaFilterOracle implements Oracle {
         @Override
@@ -363,7 +378,9 @@ public class FormulaDifferentialTest {
                 final Outcome formula = formulas.get(expression);
                 if (formula.rejection != null) {
                     final Object filter = filterResult(source, expression);
-                    if (!(filter instanceof Outcome)) {
+                    final boolean sameException = filter instanceof Thrown
+                            && formula.rejection.startsWith(((Thrown) filter).rootClass + ":");
+                    if (!(filter instanceof Outcome) && !sameException) {
                         findings.add(new Finding(name(), expression,
                                 "formula " + formula + " / filter accepted, kept " + filter, null));
                     }

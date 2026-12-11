@@ -66,3 +66,9 @@ IA.length
 IV.size()
 BD.signum()
 String.valueOf(T)
+
+# found by generated runs
+# a constant expression fails when the formula is created, the filter on the first row: the same exception
+((0 % 0L) >= 0L)
+# kernel formulas with column arrays of two element types (known, see formula-differential-known.txt)
+I_[0] + D_[0]

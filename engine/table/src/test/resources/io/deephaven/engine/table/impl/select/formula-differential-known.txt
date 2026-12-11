@@ -4,3 +4,7 @@
 # The parser types `c ? 0 : 'z'` as int; javac, inside the filter's Objects.equals, as char (formula-language.md
 # §4.12 item 11, pinned in FormulaConditionalTypingTest).
 conditional-typing | (bz ? 0 : 'z')
+
+# Kernel formulas reading column arrays of two element types throw ClassCastException; javac formulas work. Wrong,
+# permitted for now with no kernel work (Colin, 2026-12-11). Generated cases are classified in the test.
+kernel-mixed-column-arrays | I_[0] + D_[0]
