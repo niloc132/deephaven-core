@@ -56,6 +56,23 @@ public final class FormulaDifferentialLibrary {
         return a == null || b == null ? null : a + b;
     }
 
+    /** Overloaded on a primitive and on Object; the result names the overload that ran. */
+    public static String dlOv(final boolean x) {
+        return "boolean:" + x;
+    }
+
+    public static String dlOv(final Object x) {
+        return "Object:" + x;
+    }
+
+    public static String dlOvI(final int x) {
+        return "int:" + x;
+    }
+
+    public static String dlOvI(final Object x) {
+        return "Object:" + x;
+    }
+
     /** A point with nullable and boxed returns. */
     public static final class Pt {
         private final int x;

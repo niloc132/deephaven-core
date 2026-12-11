@@ -67,8 +67,7 @@ import static org.junit.Assert.fail;
  * {@code dh.formulaDifferential.count}, or the environment variables {@code DH_FORMULA_DIFFERENTIAL_SEED} and
  * {@code DH_FORMULA_DIFFERENTIAL_COUNT} (Gradle does not pass {@code -D} to the test JVM). A failure lists every new
  * disagreement with the seed that produced it; add the expression to {@code formula-differential-corpus.txt} so it is
- * checked on every run. Disagreements of a known kind, or listed in {@code formula-differential-known.txt}, are printed
- * and do not fail.
+ * checked on every run. Disagreements listed in {@code formula-differential-known.txt} are printed and do not fail.
  */
 public class FormulaDifferentialTest {
 
@@ -100,6 +99,13 @@ public class FormulaDifferentialTest {
         QueryScope.addParam("bd", Double.valueOf(2.5));
         QueryScope.addParam("bc", Character.valueOf('q'));
         QueryScope.addParam("bz", Boolean.FALSE);
+        QueryScope.addParam("bb", Byte.valueOf((byte) 2));
+        QueryScope.addParam("bs", Short.valueOf((short) -3));
+        QueryScope.addParam("bf", Float.valueOf(1.5f));
+        // boxes holding Deephaven null values
+        QueryScope.addParam("bm", Integer.valueOf(NULL_INT));
+        QueryScope.addParam("bnc", Character.valueOf(NULL_CHAR));
+        QueryScope.addParam("bnd", Double.valueOf(NULL_DOUBLE));
         QueryScope.addParam("pnull", null);
         QueryScope.addParam("pstr", "xy");
         QueryScope.addParam("pp", new Pt(1, 0.5));
@@ -287,12 +293,6 @@ public class FormulaDifferentialTest {
         return new Outcome(null, null, source.getType(), cells);
     }
 
-    // Known kinds of disagreement, awaiting a decision; findings of these kinds are reported but do not fail.
-    /** The filter rejects a comparison with a boxed operand: without unboxing, javac finds two overloads. */
-    static final String FILTER_AMBIGUOUS = "filter-ambiguous-boxed-operand";
-    /** The formula unboxes a boxed method result and throws on null, where the filter does not. */
-    static final String FORMULA_UNBOXES_NULL = "formula-unboxes-null-box";
-
     /** One disagreement between two evaluators, with its known kind or null if new. */
     static final class Finding {
         final String oracle;
@@ -311,10 +311,6 @@ public class FormulaDifferentialTest {
         public String toString() {
             return oracle + " | " + expression + " | " + detail + (kind == null ? "" : " | known: " + kind);
         }
-    }
-
-    private static boolean isAmbiguousRejection(final Object filterResult) {
-        return filterResult instanceof Outcome && ((Outcome) filterResult).rejectionDetail.contains("both method");
     }
 
     /** A pair of evaluators that must agree on every expression. Steps 4 and 5 add implementations. */
@@ -374,13 +370,8 @@ public class FormulaDifferentialTest {
                 } else if (formula.hasErrors()) {
                     final Object filter = filterResult(source, "java.util.Objects.equals((" + expression + "), null)");
                     if (!(filter instanceof Thrown) || !formula.cells.contains(filter)) {
-                        final String kind = isAmbiguousRejection(filter) ? FILTER_AMBIGUOUS
-                                : formula.cells.contains(new Thrown(new NullPointerException()))
-                                        && filter instanceof List
-                                                ? FORMULA_UNBOXES_NULL
-                                                : null;
                         findings.add(new Finding(name(), expression, "formula " + formula + " / filter " + filter,
-                                kind));
+                                null));
                     }
                 } else {
                     clean.add(expression);
@@ -413,8 +404,7 @@ public class FormulaDifferentialTest {
                             + "))");
                     if (!all.equals(kept)) {
                         findings.add(new Finding(name(), expression,
-                                "formula " + formulas.get(expression) + " / equality filter kept " + kept,
-                                isAmbiguousRejection(kept) ? FILTER_AMBIGUOUS : null));
+                                "formula " + formulas.get(expression) + " / equality filter kept " + kept, null));
                     }
                     final Outcome formula = formulas.get(expression);
                     if ((formula.type == Boolean.class || formula.type == boolean.class)
@@ -428,8 +418,7 @@ public class FormulaDifferentialTest {
                         final Object predicateKept = filterResult(source, expression);
                         if (!trueRows.equals(predicateKept)) {
                             findings.add(new Finding(name(), expression,
-                                    "formula " + formula + " / predicate filter kept " + predicateKept,
-                                    isAmbiguousRejection(predicateKept) ? FILTER_AMBIGUOUS : null));
+                                    "formula " + formula + " / predicate filter kept " + predicateKept, null));
                         }
                     }
                 }
@@ -462,8 +451,8 @@ public class FormulaDifferentialTest {
     private static final List<Oracle> ORACLES = List.of(new FormulaBackendOracle(), new FormulaFilterOracle());
 
     /**
-     * Fails on any finding of no known kind, and on any expression listed in the known file that no longer disagrees.
-     * Known findings are printed.
+     * Fails on any finding not listed in the known file, and on any listed expression that no longer disagrees. Known
+     * findings are printed.
      */
     private static void assertAgree(final String what, final List<String> expressions) {
         final Table source = source();

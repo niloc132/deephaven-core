@@ -15,7 +15,10 @@ import java.util.function.Supplier;
 final class FormulaExpressionGenerator {
 
     static final List<String> NUMERIC_COLUMNS = List.of("B", "S", "I", "L", "F", "D", "C");
-    static final List<String> BOXED_PARAMS = List.of("bi", "bl", "bd", "bc");
+    static final List<String> BOXED_PARAMS = List.of("bi", "bl", "bd", "bc", "bb", "bs", "bf", "bm", "bnc", "bnd");
+    /** Boxed method results that can be null. */
+    static final List<String> BOXED_RESULTS = List.of("dlMaybeInt(I)", "dlMaybeLong(L)", "dlMaybeDouble(D)",
+            "dlMaybeChar(C)", "dlMaybeBool(I)", "P.maybeX()", "Tg.maybeLen()");
 
     private final Random random;
     private final int maxDepth;
@@ -62,15 +65,20 @@ final class FormulaExpressionGenerator {
                 case 5:
                     return pick(BOXED_PARAMS);
                 case 6:
-                    return pick(List.of("i", "ii"));
+                    return pick(List.of("i", "ii", "I_[i-1]", "D_[ii+1]"));
                 default:
                     return pick(NUMERIC_COLUMNS);
             }
         }
         final int d = depth - 1;
-        switch (random.nextInt(16)) {
+        switch (random.nextInt(17)) {
+            case 15:
+                // a method called on a query-scope variable read as a primitive
+                return pick(List.of("bi.intValue()", "bl.longValue()", "bd.doubleValue()", "bc.charValue()",
+                        "bi.compareTo(2)", "(bi).hashCode()", "bf.intValue()", "bm.intValue()", "bnc.charValue()",
+                        "bb.byteValue()", "bs.shortValue()"));
             case 0:
-                return "(-" + num(d) + ")";
+                return "(- " + num(d) + ")";
             case 1:
             case 2:
             case 3:
@@ -115,13 +123,22 @@ final class FormulaExpressionGenerator {
                 case 2:
                     return "bz";
                 case 3:
-                    return "isNull(" + pick(List.of("Str", "Z", "P", "T", "BD", "I", "D", "pnull", "bi")) + ")";
+                    return "isNull(" + pick(List.of("Str", "Z", "P", "T", "BD", "I", "D", "pnull", "bi", "bm", "bnc",
+                            "bnd", pick(BOXED_RESULTS))) + ")";
                 default:
                     return "dlMaybeBool((int) " + pick(NUMERIC_COLUMNS) + ")";
             }
         }
         final int d = depth - 1;
-        switch (random.nextInt(10)) {
+        switch (random.nextInt(12)) {
+            case 10:
+                // a null test on a boxed method result, each way it can be written
+                final String box = pick(BOXED_RESULTS);
+                return pick(List.of("(" + box + " == null)", "(" + box + " != null)", "(null == " + box + ")",
+                        "isNull(" + box + ")"));
+            case 11:
+                return pick(List.of("bd.isNaN()", "bi.equals(3)", "bz.booleanValue()", "(bz).equals(Z)",
+                        "Boolean.TRUE.equals(Z)"));
             case 0:
             case 1:
             case 2:
@@ -147,19 +164,26 @@ final class FormulaExpressionGenerator {
         if (depth == 0 || random.nextInt(4) == 0) {
             switch (random.nextInt(5)) {
                 case 0:
-                    return pick(List.of("`ab`", "``", "`B`"));
+                    return pick(List.of("`ab`", "``", "`B`", "`a 'PT1s' b`", "`it's`"));
                 case 1:
                     return "Str";
                 case 2:
                     return "pstr";
                 case 3:
-                    return "String.valueOf(" + pick(List.of("I", "D", "C", "Z", "T", "BD", "P", "pnull", "bi")) + ")";
+                    return "String.valueOf(" + pick(List.of("I", "D", "C", "Z", "T", "BD", "P", "pnull", "bi", "bm",
+                            "bnc", "bf", "bz", "T + 'PT1s'", pick(BOXED_RESULTS))) + ")";
                 default:
                     return "Tg.name()";
             }
         }
         final int d = depth - 1;
-        switch (random.nextInt(7)) {
+        switch (random.nextInt(9)) {
+            case 7:
+                // a Boolean column or box passed to a method overloaded on a primitive and on Object
+                return pick(List.of("dlOv(Z)", "dlOv(bz)", "dlOv(dlMaybeBool((int) " + num(d) + "))",
+                        "dlOvI(dlMaybeInt((int) " + num(d) + "))", "dlOvI(bi)", "dlOvI(I)", "dlOvI(bm)"));
+            case 8:
+                return pick(List.of("bi.toString()", "(bc).toString()", "bz.toString()", "bd.toString()"));
             case 0:
             case 1:
                 return "(" + str(d) + " + " + pick(List.of(num(d), bool(d), str(d), pt(d))) + ")";
