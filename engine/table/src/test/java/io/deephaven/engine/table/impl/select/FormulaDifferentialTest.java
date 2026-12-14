@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.deephaven.engine.util.TableTools.booleanCol;
@@ -354,6 +355,36 @@ public class FormulaDifferentialTest {
     static final String KERNEL_MIXED_ARRAYS = "kernel-mixed-column-arrays";
 
     /**
+     * A conditional typed wider by the parser than by javac ({@code c ? S : 0} is int to the parser, short to javac)
+     * fills the formula's column by plain Java widening, so a null short becomes -32768, not null, while the filter
+     * sees the null. Known, pinned in {@code FormulaConditionalTypingTest} (Colin, 2026-12-11).
+     */
+    static final String CONDITIONAL_NULL_WIDENING = "conditional-null-widening";
+
+    /** The values a narrower type's Deephaven null value has once widened plainly. */
+    private static final Set<Object> WIDENED_NULLS = Set.of(
+            (int) NULL_BYTE, (int) NULL_SHORT, (int) NULL_CHAR,
+            (long) NULL_BYTE, (long) NULL_SHORT, (long) NULL_CHAR, (long) NULL_INT,
+            (double) NULL_FLOAT);
+
+    /** True when every row the equality filter dropped holds, in the formula, a narrower type's widened null. */
+    private static boolean losesNarrowerNull(final Outcome formula, final Object kept) {
+        if (!(kept instanceof List)) {
+            return false;
+        }
+        boolean any = false;
+        for (int r = 0; r < formula.cells.size(); r++) {
+            if (!((List<?>) kept).contains((long) r)) {
+                if (!WIDENED_NULLS.contains(formula.cells.get(r))) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    /**
      * A formula against the same expression inside a filter. Without row errors, the filter comparing the expression
      * with the formula's value (equal, or both null) keeps every row, and a {@code Boolean} expression without nulls
      * keeps exactly its true rows. With row errors, the filter throws one of the same root exceptions. A rejected
@@ -416,12 +447,17 @@ public class FormulaDifferentialTest {
                 for (int j = 0; j < batch.size(); j++) {
                     final String expression = batch.get(j);
                     final String value = "R" + j;
+                    // equal, or both null, or the same number in different box types (conditional typing, pinned in
+                    // FormulaConditionalTypingTest)
                     final Object kept = filterResult(withValues, "java.util.Objects.equals((" + expression + "), "
                             + value + ") || (isNull((java.lang.Object) (" + expression + ")) && isNull(" + value
-                            + "))");
+                            + ")) || dlNumEq((java.lang.Object) (" + expression + "), (java.lang.Object) " + value
+                            + ")");
                     if (!all.equals(kept)) {
                         findings.add(new Finding(name(), expression,
-                                "formula " + formulas.get(expression) + " / equality filter kept " + kept, null));
+                                "formula " + formulas.get(expression) + " / equality filter kept " + kept,
+                                losesNarrowerNull(formulas.get(expression), kept) ? CONDITIONAL_NULL_WIDENING
+                                        : null));
                     }
                     final Outcome formula = formulas.get(expression);
                     if ((formula.type == Boolean.class || formula.type == boolean.class)

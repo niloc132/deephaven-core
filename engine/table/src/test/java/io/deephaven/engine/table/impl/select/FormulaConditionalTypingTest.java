@@ -4,6 +4,7 @@
 package io.deephaven.engine.table.impl.select;
 
 import io.deephaven.UncheckedDeephavenException;
+import io.deephaven.engine.context.QueryScope;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.TableTools;
@@ -13,7 +14,14 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.List;
 
+import static io.deephaven.engine.util.TableTools.byteCol;
+import static io.deephaven.engine.util.TableTools.charCol;
 import static io.deephaven.engine.util.TableTools.intCol;
+import static io.deephaven.engine.util.TableTools.shortCol;
+import static io.deephaven.util.QueryConstants.NULL_BYTE;
+import static io.deephaven.util.QueryConstants.NULL_CHAR;
+import static io.deephaven.util.QueryConstants.NULL_INT;
+import static io.deephaven.util.QueryConstants.NULL_SHORT;
 import static org.junit.Assert.assertEquals;
 
 /**
@@ -96,6 +104,31 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
         assertFormulaAndFilterThrow(source(), "java.util.Objects.requireNonNull(X > 1 ? 'a' : 1) == 97",
                 UncheckedDeephavenException.class, "Compilation failed");
+    }
+
+    // The column takes the parser's wider type, filled by plain Java widening of javac's narrower one, so a null
+    // short, byte or char in a branch becomes an ordinary int; inside a filter the value keeps javac's type and stays
+    // null. With a long branch both paths widen plainly and lose the null. The new backend's result is not decided.
+    @Test
+    public void conditionalWideningLosesNull() {
+        Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
+        QueryScope.addParam("bns", Short.valueOf(NULL_SHORT));
+        // row 1 holds each type's null
+        final Table nulls = TableTools.newTable(shortCol("S", (short) 1, NULL_SHORT), byteCol("B", (byte) 1, NULL_BYTE),
+                charCol("C", 'a', NULL_CHAR), intCol("I", 1, NULL_INT));
+        assertEquals(Arrays.asList(1, -32768), formulaValues(nulls, "true ? S : 0"));
+        assertEquals(Arrays.asList(1, -128), formulaValues(nulls, "true ? B : 0"));
+        assertEquals(Arrays.asList(97, 65535), formulaValues(nulls, "true ? C : 0"));
+        assertEquals(Arrays.asList(-32768, -32768), formulaValues(nulls, "true ? bns : 0"));
+        for (final String expr : List.of("true ? S : 0", "true ? B : 0", "true ? C : 0")) {
+            assertEquals("formula isNull(" + expr + ")", Arrays.asList(false, true),
+                    formulaValues(nulls, "isNull(" + expr + ")"));
+            assertEquals("filter isNull(" + expr + ")", List.of(1L), filterPositions(nulls, "isNull(" + expr + ")"));
+        }
+        assertEquals(Arrays.asList(1L, -32768L), formulaValues(nulls, "true ? S : 0L"));
+        assertEquals(Arrays.asList(1L, -2147483648L), formulaValues(nulls, "true ? I : 0L"));
+        assertEquals(List.of(), filterPositions(nulls, "isNull(true ? S : 0L)"));
+        assertEquals(List.of(), filterPositions(nulls, "isNull(true ? I : 0L)"));
     }
 
     private static void assertIncompatible(final String what, final Throwable failure) {

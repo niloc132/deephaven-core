@@ -72,3 +72,10 @@ String.valueOf(T)
 ((0 % 0L) >= 0L)
 # kernel formulas with column arrays of two element types (known, see formula-differential-known.txt)
 I_[0] + D_[0]
+# a conditional the parser types wider than javac: same value in different box types (agrees), and a null short
+# widened plainly in the formula (known, see formula-differential-known.txt)
+(('z' == 'z') ? bs : 0)
+(bz ? 0 : 'z')
+true ? S : 0
+true ? B : 0
+true ? C : 0

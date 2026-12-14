@@ -3,6 +3,8 @@
 //
 package io.deephaven.engine.table.impl.select;
 
+import io.deephaven.util.QueryConstants;
+
 import java.util.Objects;
 
 /**
@@ -54,6 +56,55 @@ public final class FormulaDifferentialLibrary {
     /** Null if either argument is. */
     public static Integer dlBoxedSum(final Integer a, final Integer b) {
         return a == null || b == null ? null : a + b;
+    }
+
+    /**
+     * True when {@code a} and {@code b} are the same number regardless of box type, or both null; a box holding its
+     * type's Deephaven null value counts as null. False when either is a non-null value that is not a number or char.
+     */
+    public static boolean dlNumEq(final Object a, final Object b) {
+        final Object x = dhNullToNull(a);
+        final Object y = dhNullToNull(b);
+        if (x == null || y == null) {
+            return x == null && y == null;
+        }
+        if (!isNumeric(x) || !isNumeric(y)) {
+            return false;
+        }
+        if (isIntegral(x) && isIntegral(y)) {
+            return asLong(x) == asLong(y);
+        }
+        return Double.compare(asDouble(x), asDouble(y)) == 0;
+    }
+
+    private static boolean isNumeric(final Object o) {
+        return o instanceof Number || o instanceof Character;
+    }
+
+    private static boolean isIntegral(final Object o) {
+        return o instanceof Byte || o instanceof Short || o instanceof Integer || o instanceof Long
+                || o instanceof Character;
+    }
+
+    private static long asLong(final Object o) {
+        return o instanceof Character ? (Character) o : ((Number) o).longValue();
+    }
+
+    private static double asDouble(final Object o) {
+        return o instanceof Character ? (Character) o : ((Number) o).doubleValue();
+    }
+
+    private static Object dhNullToNull(final Object o) {
+        if (o instanceof Byte && (Byte) o == QueryConstants.NULL_BYTE
+                || o instanceof Short && (Short) o == QueryConstants.NULL_SHORT
+                || o instanceof Integer && (Integer) o == QueryConstants.NULL_INT
+                || o instanceof Long && (Long) o == QueryConstants.NULL_LONG
+                || o instanceof Character && (Character) o == QueryConstants.NULL_CHAR
+                || o instanceof Float && (Float) o == QueryConstants.NULL_FLOAT
+                || o instanceof Double && (Double) o == QueryConstants.NULL_DOUBLE) {
+            return null;
+        }
+        return o;
     }
 
     /** Overloaded on a primitive and on Object; the result names the overload that ran. */
