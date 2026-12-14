@@ -4,11 +4,13 @@
 package io.deephaven.engine.table.impl.select;
 
 import io.deephaven.UncheckedDeephavenException;
+import io.deephaven.engine.context.ExecutionContext;
 import io.deephaven.engine.context.QueryScope;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.TableTools;
 import org.junit.Assume;
+import org.junit.Ignore;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -129,6 +131,46 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         assertEquals(Arrays.asList(1L, -2147483648L), formulaValues(nulls, "true ? I : 0L"));
         assertEquals(List.of(), filterPositions(nulls, "isNull(true ? S : 0L)"));
         assertEquals(List.of(), filterPositions(nulls, "isNull(true ? I : 0L)"));
+    }
+
+    public static class Boxes {
+        public static Integer box(final int x) {
+            return x;
+        }
+
+        public static Integer nul() {
+            return null;
+        }
+    }
+
+    // A conditional of boxes used as a primitive argument or operand gives the chosen branch's primitive value, as
+    // Java does (JLS 15.25 unboxes both branches when one is int), and a null chosen branch throws as a plain boxed
+    // operand does. The parser prints `.intValue()` on the else branch only, which is right only by JLS 15.25; every
+    // backend must give these results.
+    @Test
+    public void boxedConditionalAsPrimitive() {
+        ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
+        assertColumn("Math.abs(X > 1 ? Boxes.box(-X) : Boxes.box(X))", int.class, 1, 2);
+        assertColumn("(X > 1 ? Boxes.box(X) : Boxes.box(10)) + 1", int.class, 11, 3);
+        assertColumn("Math.abs(X > 1 ? Boxes.box(-X) : 5)", int.class, 5, 2);
+        for (final String expr : List.of("Math.abs(X > 1 ? Boxes.box(-X) : Boxes.box(X))",
+                "(X > 1 ? Boxes.box(X) : Boxes.box(10)) + 1", "Math.abs(X > 1 ? Boxes.box(-X) : 5)")) {
+            assertFormulaAndFilter(source(), expr, formulaValues(source(), expr).toArray());
+        }
+        // a null in the chosen branch, either side
+        for (final String expr : List.of("Math.abs(X > 1 ? Boxes.nul() : Boxes.box(X))",
+                "Math.abs(X > 1 ? Boxes.box(X) : Boxes.nul())", "(X > 1 ? Boxes.box(X) : Boxes.nul()) + 1")) {
+            assertFormulaAndFilterThrow(source(), expr, NullPointerException.class);
+        }
+    }
+
+    // TODO BEFORE MERGE: enable once DH-24658 (unary minus on a boxed operand) is on this branch.
+    @Ignore("parser asserts on a boxed operand of unary minus")
+    @Test
+    public void boxedConditionalNegated() {
+        ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
+        assertColumn("-(X > 1 ? Boxes.box(X) : Boxes.box(10))", int.class, -10, -2);
+        assertFormulaAndFilterThrow(source(), "-(X > 1 ? Boxes.nul() : Boxes.box(X))", NullPointerException.class);
     }
 
     private static void assertIncompatible(final String what, final Throwable failure) {
