@@ -12,17 +12,23 @@ import io.deephaven.function.Basic;
 import io.deephaven.util.QueryConstants;
 import org.junit.Test;
 
+import groovy.lang.Closure;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertTrue;
 
 public class TestTypeAttributor {
 
-    private static final Map<String, Class<?>> VARIABLES =
-            Map.of("X", int.class, "S", String.class, "B", Integer.class, "Z", Boolean.class, "IA", int[].class);
+    // Q is a query-scope variable read as its primitive; L a List<String>; F a Groovy closure.
+    private static final Map<String, Class<?>> VARIABLES = Map.of("X", int.class, "S", String.class, "B",
+            Integer.class, "Z", Boolean.class, "IA", int[].class, "Q", int.class, "L", List.class, "F", Closure.class);
+    private static final Map<String, Class<?>[]> TYPE_ARGUMENTS = Map.of("L", new Class<?>[] {String.class});
+    private static final Set<String> PRIMITIVE_SCOPE_VARIABLES = Set.of("Q");
     private static final List<Package> PACKAGES = List.of(Math.class.getPackage());
     private static final List<Class<?>> STATICS =
             List.of(QueryConstants.class, QueryLanguageFunctionUtils.class, Basic.class);
@@ -40,8 +46,8 @@ public class TestTypeAttributor {
         final NameResolver names = new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES);
         names.resolve(parsed);
         new TypeAttributor(names, new ClassLookup(PACKAGES, List.of(), STATICS),
-                new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
-                })).attribute(parsed);
+                new OverloadResolver(STATICS, VARIABLES, TYPE_ARGUMENTS, name -> {
+                }), PRIMITIVE_SCOPE_VARIABLES).attribute(parsed);
         return parsed;
     }
 
@@ -271,6 +277,63 @@ public class TestTypeAttributor {
         check(mismatches, "true ? S : X", "true ? S : X:FAIL true:boolean S:String X:int");
         check(mismatches, "true ? (short) 1 : 'a'",
                 "true ? (short) 1 : 'a':FAIL true:boolean (short) 1:short 1:int 'a':char");
+        assertNone(mismatches);
+    }
+
+    // A call has its method's return type, inferred for a generic return from the scope variable's type arguments or
+    // the arguments; a primitive query-scope variable as receiver is its box.
+    @Test
+    public void methodCalls() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "Math.abs(X)", "Math.abs(X):int Math:Math X:int");
+        check(mismatches, "Math.max(X, 1L)", "Math.max(X, 1L):long Math:Math X:int 1L:long");
+        check(mismatches, "S.length()", "S.length():int S:String");
+        check(mismatches, "S.substring(1)", "S.substring(1):String S:String 1:int");
+        check(mismatches, "plus(X, 1)", "plus(X, 1):int X:int 1:int");
+        check(mismatches, "isNull(B)", "isNull(B):boolean B:Integer");
+        check(mismatches, "isNull(X)", "isNull(X):boolean X:int");
+        check(mismatches, "Q.toString()", "Q.toString():String Q:int");
+        check(mismatches, "L.get(0)", "L.get(0):String L:List 0:int");
+        check(mismatches, "Math.nope(X)", "Math.nope(X):FAIL Math:Math X:int");
+        assertNone(mismatches);
+    }
+
+    // An implicit call of a Groovy closure or Python callable is typed with the Python pass, not yet.
+    @Test
+    public void implicitCallsUntyped() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "F(X)", "F(X):- X:int");
+        assertNone(mismatches);
+    }
+
+    @Test
+    public void constructors() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "new StringBuilder(S)", "new StringBuilder(S):StringBuilder S:String");
+        check(mismatches, "new java.util.ArrayList()", "new java.util.ArrayList():ArrayList");
+        check(mismatches, "new StringBuilder(X, X)", "new StringBuilder(X, X):FAIL X:int X:int");
+        check(mismatches, "new Nope()", "new Nope():FAIL");
+        assertNone(mismatches);
+    }
+
+    @Test
+    public void callMembers() {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"Math.abs(X)", "abs(int)"},
+                {"isNull(B)", "isNull(java.lang.Object)"},
+                {"Q.toString()", "toString()"},
+                {"new StringBuilder(S)", "java.lang.StringBuilder(java.lang.String)"}}) {
+            final Expression parsed = attribute(c[0]);
+            final String actual = parsed.containsData(TypeAttributor.MEMBER)
+                    ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays
+                            .stream(parsed.getData(TypeAttributor.MEMBER).getParameterTypes())
+                            .map(Class::getName).collect(Collectors.joining(",")) + ")"
+                    : "none";
+            if (!actual.equals(c[1])) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
+            }
+        }
         assertNone(mismatches);
     }
 

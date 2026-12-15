@@ -11,16 +11,21 @@ import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.PrimitiveType;
 import com.github.javaparser.ast.type.Type;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
+import io.deephaven.engine.util.PyCallableWrapper;
 import io.deephaven.util.type.TypeUtils;
 import org.jpy.PyObject;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.util.Set;
 
 /**
  * Gives expressions their static types, bottom-up over the tree as the user wrote it, without rewriting anything. Names
@@ -36,24 +41,31 @@ public final class TypeAttributor {
     /** Why a covered node could not be typed. */
     public static final DataKey<String> FAILURE = new DataKey<>() {};
 
-    /** The function an operator or cast becomes; for a cast that unboxes and widens, the outer cast function. */
-    public static final DataKey<Method> MEMBER = new DataKey<>() {};
+    /**
+     * The method or constructor a call binds to, or the function an operator or cast becomes; for a cast that unboxes
+     * and widens, the outer cast function.
+     */
+    public static final DataKey<Executable> MEMBER = new DataKey<>() {};
 
     private final NameResolver nameResolver;
     private final ClassLookup classLookup;
     private final OverloadResolver overloadResolver;
+    private final Set<String> primitiveScopeVariables;
 
     /**
      * @param nameResolver binds the NULL_ constants a conditional with a null branch takes
      * @param classLookup finds classes named in types
-     * @param overloadResolver chooses the functions the language's casts and operators become; give it a callback that
-     *        does nothing, since the parser records the variables it uses
+     * @param overloadResolver chooses methods, constructors and the functions the language's casts and operators
+     *        become; give it a callback that does nothing, since the parser records the variables it uses
+     * @param primitiveScopeVariables query-scope variables read as primitives (not columns); as a method's receiver,
+     *        one is its box
      */
     public TypeAttributor(final NameResolver nameResolver, final ClassLookup classLookup,
-            final OverloadResolver overloadResolver) {
+            final OverloadResolver overloadResolver, final Set<String> primitiveScopeVariables) {
         this.nameResolver = nameResolver;
         this.classLookup = classLookup;
         this.overloadResolver = overloadResolver;
+        this.primitiveScopeVariables = primitiveScopeVariables;
     }
 
     /** Records a {@link #TYPE} or {@link #FAILURE} on every node under {@code root} this pass covers. */
@@ -374,6 +386,119 @@ public final class TypeAttributor {
         return binding.type();
     }
 
+    /**
+     * As the parser: a primitive query-scope variable as receiver is its box; isNull of a numeric or Character box
+     * takes it as Object; a vector argument for an array parameter, or alone for a varargs array, is converted to its
+     * array before the return type is inferred. Implicit calls of a Groovy closure or Python callable, and calls on a
+     * Python callable, stay untyped.
+     */
+    private void typeMethodCall(final MethodCallExpr n) {
+        final Expression scopeExpr = n.getScope().orElse(null);
+        Class<?> scopeType = null;
+        Expression inferenceScope = scopeExpr;
+        if (scopeExpr != null) {
+            if (!scopeExpr.containsData(TYPE)) {
+                return;
+            }
+            scopeType = scopeExpr.getData(TYPE);
+            Expression inner = scopeExpr;
+            while (inner.isEnclosedExpr()) {
+                inner = inner.asEnclosedExpr().getInner();
+            }
+            if (inner.isNameExpr() && primitiveScopeVariables.contains(inner.asNameExpr().getNameAsString())) {
+                scopeType = TypeUtils.getBoxedType(scopeType);
+                inferenceScope = null;
+            }
+        }
+        final Expression[] args = n.getArguments().toArray(new Expression[0]);
+        final Class<?>[] argTypes = argumentTypes(args);
+        if (argTypes == null) {
+            return;
+        }
+        final Class<?>[][] typeArgs = overloadResolver.typeArguments(args);
+        if (scopeExpr == null && "isNull".equals(n.getNameAsString()) && args.length == 1
+                && TypeUtils.isBoxedType(argTypes[0]) && argTypes[0] != Boolean.class) {
+            argTypes[0] = Object.class;
+            typeArgs[0] = null;
+        }
+        final Method method;
+        try {
+            method = overloadResolver.resolveMethod(scopeType, n.getNameAsString(), argTypes, typeArgs);
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+            return;
+        }
+        if (OverloadResolver.isPotentialImplicitCall(n.getNameAsString(), method.getDeclaringClass())
+                || scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
+            return;
+        }
+        n.setData(MEMBER, method);
+        convertVectorArguments(method, argTypes, typeArgs);
+        n.setData(TYPE, overloadResolver.inferReturnType(scopeType, inferenceScope, method, argTypes, typeArgs));
+    }
+
+    // A constructor call has its class. As the parser, an anonymous class body or an outer instance fails.
+    private void typeObjectCreation(final ObjectCreationExpr n) {
+        if (n.getAnonymousClassBody().isPresent()) {
+            n.setData(FAILURE, "Anonymous classes are not supported: " + n);
+            return;
+        }
+        if (n.getScope().isPresent()) {
+            n.setData(FAILURE, "Creating an inner class instance from an outer instance is not supported: " + n);
+            return;
+        }
+        final Type type = n.getType();
+        if (type.containsData(FAILURE)) {
+            n.setData(FAILURE, type.getData(FAILURE));
+            return;
+        }
+        final Expression[] args = n.getArguments().toArray(new Expression[0]);
+        final Class<?>[] argTypes = argumentTypes(args);
+        if (!type.containsData(TYPE) || argTypes == null) {
+            return;
+        }
+        try {
+            n.setData(MEMBER, overloadResolver.resolveConstructor(type.getData(TYPE), argTypes,
+                    overloadResolver.typeArguments(args)));
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+            return;
+        }
+        n.setData(TYPE, type.getData(TYPE));
+    }
+
+    // The arguments' types, or null when one is untyped.
+    private static Class<?>[] argumentTypes(final Expression[] args) {
+        final Class<?>[] types = new Class<?>[args.length];
+        for (int i = 0; i < args.length; i++) {
+            if (!args[i].containsData(TYPE)) {
+                return null;
+            }
+            types[i] = args[i].getData(TYPE);
+        }
+        return types;
+    }
+
+    // As the parser's parameter conversion, which the return type is inferred from: vectors passed for arrays.
+    private static void convertVectorArguments(final Method method, final Class<?>[] argTypes,
+            final Class<?>[][] typeArgs) {
+        final Class<?>[] parameterTypes = method.getParameterTypes();
+        final int nParams = parameterTypes.length;
+        for (int i = 0; i < (method.isVarArgs() ? nParams - 1 : nParams); i++) {
+            if (parameterTypes[i].isArray() && QueryLanguageParser.isTypedVector(argTypes[i])) {
+                argTypes[i] = OverloadResolver.convertVector(argTypes[i], typeArgs[i] == null ? null : typeArgs[i][0]);
+            }
+        }
+        if (method.isVarArgs() && argTypes.length == nParams) {
+            final int last = nParams - 1;
+            if (parameterTypes[last].getComponentType() != argTypes[last]
+                    && QueryLanguageParser.isTypedVector(argTypes[last])) {
+                argTypes[last] = OverloadResolver.convertVector(argTypes[last],
+                        typeArgs[last] == null ? null : typeArgs[last][0]);
+            }
+        }
+    }
+
     // The type an unqualified call to a static-imported function returns; the function is recorded on owner.
     private Class<?> callType(final Expression owner, final String name, final Class<?>[] argTypes,
             final Class<?>[][] typeArgs) {
@@ -426,6 +551,10 @@ public final class TypeAttributor {
             typeUnary(n.asUnaryExpr());
         } else if (n.isConditionalExpr()) {
             typeConditional(n.asConditionalExpr());
+        } else if (n.isMethodCallExpr()) {
+            typeMethodCall(n.asMethodCallExpr());
+        } else if (n.isObjectCreationExpr()) {
+            typeObjectCreation(n.asObjectCreationExpr());
         } else if (n.isEnclosedExpr()) {
             final Expression inner = n.asEnclosedExpr().getInner();
             if (inner.containsData(TYPE)) {

@@ -193,7 +193,30 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    // Compares TypeAttributor's types with the visit's on the nodes the user wrote; reports every difference at once.
+    /** The method or constructor the parser chose for a node the user wrote, recorded under verifyAstChanges. */
+    private static final DataKey<Executable> CHOSEN_MEMBER = new DataKey<>() {};
+
+    /** The node the user wrote that a node the parser created stands for, recorded under verifyAstChanges. */
+    private static final DataKey<Node> REWRITTEN_FROM = new DataKey<>() {};
+
+    // Under verifyAstChanges, marks created as standing for original, or for the node original stands for.
+    private static void rewrittenFrom(final Node created, final Node original) {
+        if (VERIFY_AST_CHANGES) {
+            created.setData(REWRITTEN_FROM, original.containsData(REWRITTEN_FROM)
+                    ? original.getData(REWRITTEN_FROM)
+                    : original);
+        }
+    }
+
+    // Under verifyAstChanges, records member as chosen for n, or for the node n stands for.
+    private static void recordMember(final Node n, final Executable member) {
+        if (VERIFY_AST_CHANGES) {
+            (n.containsData(REWRITTEN_FROM) ? n.getData(REWRITTEN_FROM) : n).setData(CHOSEN_MEMBER, member);
+        }
+    }
+
+    // Compares TypeAttributor's types and members with the visit's on the nodes the user wrote; reports every
+    // difference at once.
     private void checkTypes(final List<Node> userNodes) {
         final List<String> differences = new ArrayList<>(inconsistentlyTyped);
         for (final Node n : userNodes) {
@@ -205,6 +228,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 final Class<?> attributed = n.getData(TypeAttributor.TYPE);
                 if (attributed != visited) {
                     differences.add(n + ": parser " + visited.getName() + ", attributor " + attributed.getName());
+                }
+                final Executable chosen = n.containsData(CHOSEN_MEMBER) ? n.getData(CHOSEN_MEMBER) : null;
+                final Executable recorded =
+                        n.containsData(TypeAttributor.MEMBER) ? n.getData(TypeAttributor.MEMBER) : null;
+                if (!Objects.equals(chosen, recorded)) {
+                    differences.add(n + ": parser chose " + chosen + ", attributor " + recorded);
                 }
             } else if (n.containsData(TypeAttributor.FAILURE)) {
                 differences.add(n + ": parser " + visited.getName() + ", attributor failed: "
@@ -402,9 +431,16 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // TypeAttributor runs in the shadow of the visit until it covers the language: types for checkTypes
             final List<Node> userNodes;
             if (VERIFY_AST_CHANGES) {
+                final Set<String> primitiveScopeVariables = new HashSet<>();
+                for (final String name : this.queryScopeVariables.keySet()) {
+                    final Class<?> declared = variables.get(name);
+                    if (declared != null && declared.isPrimitive() && !this.columnVariables.contains(name)) {
+                        primitiveScopeVariables.add(name);
+                    }
+                }
                 new TypeAttributor(nameResolver, classLookup,
                         new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
-                        })).attribute(expr);
+                        }), primitiveScopeVariables).attribute(expr);
                 userNodes = expr.findAll(Node.class);
             } else {
                 userNodes = null;
@@ -1086,6 +1122,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (op == BinaryExpr.Operator.NOT_EQUALS) {
             // Update the AST -- create an EQUALS BinaryExpr, then invert its result.
             final BinaryExpr equalsExpr = new BinaryExpr(n.getLeft(), n.getRight(), BinaryExpr.Operator.EQUALS);
+            rewrittenFrom(equalsExpr, n);
 
             final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
             newExpr.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
@@ -1098,6 +1135,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             if (leftExpr.isNullLiteralExpr()) {
                 if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", rightExpr);
+                    rewrittenFrom(isNullExpr, n);
                     replaceChildExpression(origParent, n, isNullExpr);
                     return isNullExpr.accept(typeRecorder, args);
                 }
@@ -1106,6 +1144,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             if (rightExpr.isNullLiteralExpr()) {
                 if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", leftExpr);
+                    rewrittenFrom(isNullExpr, n);
                     replaceChildExpression(origParent, n, isNullExpr);
                     return isNullExpr.accept(typeRecorder, args);
                 }
@@ -1119,6 +1158,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if (args.isFullVisit()) {
             final MethodCallExpr binaryOpOverloadMethod = new MethodCallExpr(methodName, n.getLeft(), n.getRight());
+            rewrittenFrom(binaryOpOverloadMethod, n);
             replaceChildExpression(origParent, n, binaryOpOverloadMethod); // Replace the BinaryExpr with a method call,
                                                                            // e.g. `x==y` --> `eq(x, y)`
             return binaryOpOverloadMethod.accept(typeRecorder, args);
@@ -1173,6 +1213,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             operand = new MethodCallExpr(operand, TypeUtils.getUnboxedType(ret).getName() + "Value");
         }
         final MethodCallExpr unaryOpOverloadMethod = new MethodCallExpr(opName, operand);
+        rewrittenFrom(unaryOpOverloadMethod, n);
         replaceChildExpression(origParent, n, unaryOpOverloadMethod);
 
         // Descend into the new method call expression. This should not make further changes,
@@ -1316,6 +1357,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr primitiveCastExpr = new MethodCallExpr(castMethodName, finalExprToCast);
+            rewrittenFrom(primitiveCastExpr, n);
             if (ret.equals(unboxedExprType)) {
                 // tell parser not to rewrite this method call (only needed when unboxing)
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
@@ -1866,6 +1908,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final String methodName = n.getNameAsString();
         final Method method = overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments);
+        recordMember(n, method);
 
 
         // TODO: we can swap out method calls for better ones here, e.g. python functions to Java ones, or
@@ -2350,6 +2393,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final Class<?>[][] typeArguments = getTypeArguments(expressions);
 
         final Constructor<?> constructor = overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments);
+        recordMember(n, constructor);
         formulaMethodInvocations.add(constructor);
 
         final Class<?>[] argumentTypes = constructor.getParameterTypes();
