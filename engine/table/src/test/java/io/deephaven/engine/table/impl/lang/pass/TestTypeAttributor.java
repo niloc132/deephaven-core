@@ -3,6 +3,7 @@
 //
 package io.deephaven.engine.table.impl.lang.pass;
 
+import com.github.javaparser.ast.ArrayCreationLevel;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import io.deephaven.engine.table.impl.lang.JavaExpressionParser;
@@ -413,6 +414,14 @@ public class TestTypeAttributor {
         check(mismatches, "new String[] { S }", "new String[] { S }:String[] { S }:- S:String");
         check(mismatches, "new Nope[1]", "new Nope[1]:FAIL 1:int");
         assertNone(mismatches);
+    }
+
+    // As the parser, a creation level has its dimension's type, and none without a dimension.
+    @Test
+    public void arrayCreationLevels() {
+        final String actual = attribute("new int[X][]").findAll(ArrayCreationLevel.class).stream()
+                .map(TestTypeAttributor::describe).collect(Collectors.joining(" "));
+        assertTrue("levels: " + actual, actual.equals("[X]:int []:-"));
     }
 
     @Test

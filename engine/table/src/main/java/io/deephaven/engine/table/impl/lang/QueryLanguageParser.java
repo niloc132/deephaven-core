@@ -239,6 +239,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             } else if (n.containsData(TypeAttributor.FAILURE)) {
                 differences.add(n + ": parser " + visited.getName() + ", attributor failed: "
                         + n.getData(TypeAttributor.FAILURE));
+            } else {
+                differences.add(n + " (" + n.getClass().getSimpleName() + "): parser " + visited.getName()
+                        + ", attributor untyped");
             }
         }
         if (!differences.isEmpty()) {

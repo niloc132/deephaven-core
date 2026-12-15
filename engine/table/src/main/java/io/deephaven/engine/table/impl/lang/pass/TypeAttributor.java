@@ -3,6 +3,7 @@
 //
 package io.deephaven.engine.table.impl.lang.pass;
 
+import com.github.javaparser.ast.ArrayCreationLevel;
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
@@ -88,6 +89,10 @@ public final class TypeAttributor {
             type((Expression) root);
         } else if (root instanceof Type) {
             typeTypeName((Type) root);
+        } else if (root instanceof ArrayCreationLevel) {
+            // as the parser's default visit: the dimension's type, none without one
+            ((ArrayCreationLevel) root).getDimension().filter(d -> d.containsData(TYPE))
+                    .ifPresent(d -> root.setData(TYPE, d.getData(TYPE)));
         }
     }
 
