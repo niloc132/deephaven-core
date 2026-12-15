@@ -7,6 +7,7 @@ import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
@@ -38,15 +39,19 @@ public final class TypeAttributor {
     /** The function an operator or cast becomes; for a cast that unboxes and widens, the outer cast function. */
     public static final DataKey<Method> MEMBER = new DataKey<>() {};
 
+    private final NameResolver nameResolver;
     private final ClassLookup classLookup;
     private final OverloadResolver overloadResolver;
 
     /**
+     * @param nameResolver binds the NULL_ constants a conditional with a null branch takes
      * @param classLookup finds classes named in types
      * @param overloadResolver chooses the functions the language's casts and operators become; give it a callback that
      *        does nothing, since the parser records the variables it uses
      */
-    public TypeAttributor(final ClassLookup classLookup, final OverloadResolver overloadResolver) {
+    public TypeAttributor(final NameResolver nameResolver, final ClassLookup classLookup,
+            final OverloadResolver overloadResolver) {
+        this.nameResolver = nameResolver;
         this.classLookup = classLookup;
         this.overloadResolver = overloadResolver;
     }
@@ -313,6 +318,62 @@ public final class TypeAttributor {
         }
     }
 
+    /**
+     * As the parser: a null branch beside a type with a primitive form is that primitive's NULL_ constant; a boolean
+     * beside a Boolean is boxed; then each branch is checked for assignability from the other, preferring the primitive
+     * when both are, and failing when neither is.
+     */
+    private void typeConditional(final ConditionalExpr n) {
+        final Expression condition = n.getCondition();
+        final Expression thenExpr = n.getThenExpr();
+        final Expression elseExpr = n.getElseExpr();
+        if (!condition.containsData(TYPE) || !thenExpr.containsData(TYPE) || !elseExpr.containsData(TYPE)) {
+            return;
+        }
+        Class<?> classA = thenExpr.getData(TYPE);
+        Class<?> classB = elseExpr.getData(TYPE);
+        try {
+            if (classA == QueryLanguageParser.NULL_CLASS && TypeUtils.getUnboxedType(classB) != null) {
+                classA = nullConstantType(classB);
+            } else if (classB == QueryLanguageParser.NULL_CLASS && TypeUtils.getUnboxedType(classA) != null) {
+                classB = nullConstantType(classA);
+            }
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+            return;
+        }
+        if (classA == boolean.class && classB == Boolean.class) {
+            classA = Boolean.class;
+        }
+        if (classA == Boolean.class && classB == boolean.class) {
+            classB = Boolean.class;
+        }
+        final boolean isAssignableFromA = QueryLanguageParser.dhqlIsAssignableFrom(classA, classB);
+        final boolean isAssignableFromB = QueryLanguageParser.dhqlIsAssignableFrom(classB, classA);
+        if (isAssignableFromA && isAssignableFromB) {
+            n.setData(TYPE, classA.isPrimitive() ? classA : classB);
+        } else if (isAssignableFromA) {
+            n.setData(TYPE, classA);
+        } else if (isAssignableFromB) {
+            n.setData(TYPE, classB);
+        } else {
+            n.setData(FAILURE,
+                    "Incompatible types in condition operation not supported : " + classA + ' ' + classB);
+        }
+    }
+
+    // The type of the NULL_ constant for other's primitive form, bound as the parser binds the name it creates.
+    private Class<?> nullConstantType(final Class<?> other) {
+        final String name = "NULL_" + TypeUtils.getUnboxedType(other).getSimpleName().toUpperCase();
+        final NameExpr constant = new NameExpr(name);
+        nameResolver.resolve(constant);
+        final NameResolver.Binding binding = constant.getData(NameResolver.BINDING);
+        if (binding.kind() == NameResolver.Kind.UNRESOLVED) {
+            throw new IllegalStateException("Cannot find variable or class " + name);
+        }
+        return binding.type();
+    }
+
     // The type an unqualified call to a static-imported function returns; the function is recorded on owner.
     private Class<?> callType(final Expression owner, final String name, final Class<?>[] argTypes,
             final Class<?>[][] typeArgs) {
@@ -363,6 +424,8 @@ public final class TypeAttributor {
             typeBinary(n.asBinaryExpr());
         } else if (n.isUnaryExpr()) {
             typeUnary(n.asUnaryExpr());
+        } else if (n.isConditionalExpr()) {
+            typeConditional(n.asConditionalExpr());
         } else if (n.isEnclosedExpr()) {
             final Expression inner = n.asEnclosedExpr().getInner();
             if (inner.containsData(TYPE)) {

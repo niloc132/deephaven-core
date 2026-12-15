@@ -402,8 +402,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // TypeAttributor runs in the shadow of the visit until it covers the language: types for checkTypes
             final List<Node> userNodes;
             if (VERIFY_AST_CHANGES) {
-                new TypeAttributor(classLookup, new OverloadResolver(staticImports, variables, variableTypeArguments,
-                        name -> {
+                new TypeAttributor(nameResolver, classLookup,
+                        new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
                         })).attribute(expr);
                 userNodes = expr.findAll(Node.class);
             } else {

@@ -29,13 +29,20 @@ public class TestTypeAttributor {
 
     // Each expression node in `expression`, in source order, as text:type, text:FAIL, or text:- when untyped.
     private static String types(final String expression) {
-        final Expression parsed = JavaExpressionParser.parseExpression(expression);
-        new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES).resolve(parsed);
-        new TypeAttributor(new ClassLookup(PACKAGES, List.of(), STATICS),
-                new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
-                })).attribute(parsed);
+        final Expression parsed = attribute(expression);
         return parsed.findAll(Expression.class).stream().map(TestTypeAttributor::describe)
                 .collect(Collectors.joining(" "));
+    }
+
+    // Parses `expression`, binds its names and types it.
+    private static Expression attribute(final String expression) {
+        final Expression parsed = JavaExpressionParser.parseExpression(expression);
+        final NameResolver names = new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES);
+        names.resolve(parsed);
+        new TypeAttributor(names, new ClassLookup(PACKAGES, List.of(), STATICS),
+                new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
+                })).attribute(parsed);
+        return parsed;
     }
 
     private static String describe(final Node n) {
@@ -213,11 +220,7 @@ public class TestTypeAttributor {
                 {"(long) B", "longCast(int)"},
                 {"S + X", "none"},
                 {"(Integer) X", "none"}}) {
-            final Expression parsed = JavaExpressionParser.parseExpression(c[0]);
-            new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES).resolve(parsed);
-            new TypeAttributor(new ClassLookup(PACKAGES, List.of(), STATICS),
-                    new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
-                    })).attribute(parsed);
+            final Expression parsed = attribute(c[0]);
             final String actual = parsed.containsData(TypeAttributor.MEMBER)
                     ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays
                             .stream(parsed.getData(TypeAttributor.MEMBER).getParameterTypes())
@@ -227,6 +230,47 @@ public class TestTypeAttributor {
                 mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
             }
         }
+        assertNone(mismatches);
+    }
+
+    // Branch types unify by the language's assignability rule, preferring the primitive; the parser's wider type for
+    // char with int is kept (FormulaConditionalTypingTest).
+    @Test
+    public void conditionals() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "true ? 1 : 2", "true ? 1 : 2:int true:boolean 1:int 2:int");
+        check(mismatches, "true ? 1 : 2L", "true ? 1 : 2L:long true:boolean 1:int 2L:long");
+        check(mismatches, "true ? 1 : 2.0", "true ? 1 : 2.0:double true:boolean 1:int 2.0:double");
+        check(mismatches, "true ? 'a' : 1", "true ? 'a' : 1:int true:boolean 'a':char 1:int");
+        check(mismatches, "true ? 'a' : (char) 1",
+                "true ? 'a' : (char) 1:char true:boolean 'a':char (char) 1:char 1:int");
+        check(mismatches, "X > 1 ? B : X", "X > 1 ? B : X:int X > 1:boolean X:int 1:int B:Integer X:int");
+        check(mismatches, "true ? S : S", "true ? S : S:String true:boolean S:String S:String");
+        assertNone(mismatches);
+    }
+
+    // A null branch beside a type with a primitive form becomes that primitive's NULL_ constant; a boolean beside a
+    // Boolean is boxed.
+    @Test
+    public void conditionalNullsAndBooleans() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "true ? null : 1", "true ? null : 1:int true:boolean null:null 1:int");
+        check(mismatches, "true ? 1 : null", "true ? 1 : null:int true:boolean 1:int null:null");
+        check(mismatches, "true ? null : B", "true ? null : B:int true:boolean null:null B:Integer");
+        check(mismatches, "true ? null : S", "true ? null : S:String true:boolean null:null S:String");
+        check(mismatches, "true ? null : null", "true ? null : null:null true:boolean null:null null:null");
+        check(mismatches, "true ? true : Z", "true ? true : Z:Boolean true:boolean true:boolean Z:Boolean");
+        check(mismatches, "true ? Z : false", "true ? Z : false:Boolean true:boolean Z:Boolean false:boolean");
+        check(mismatches, "true ? null : true", "true ? null : true:Boolean true:boolean null:null true:boolean");
+        assertNone(mismatches);
+    }
+
+    @Test
+    public void incompatibleBranches() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "true ? S : X", "true ? S : X:FAIL true:boolean S:String X:int");
+        check(mismatches, "true ? (short) 1 : 'a'",
+                "true ? (short) 1 : 'a':FAIL true:boolean (short) 1:short 1:int 'a':char");
         assertNone(mismatches);
     }
 
