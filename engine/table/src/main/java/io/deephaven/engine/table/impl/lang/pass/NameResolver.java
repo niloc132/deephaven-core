@@ -28,23 +28,7 @@ public final class NameResolver {
     }
 
     /** A name's binding: its kind, and its type, or for a class the class itself; null when unresolved. */
-    public static final class Binding {
-        private final Kind kind;
-        private final Class<?> type;
-
-        Binding(final Kind kind, final Class<?> type) {
-            this.kind = kind;
-            this.type = type;
-        }
-
-        public Kind kind() {
-            return kind;
-        }
-
-        public Class<?> type() {
-            return type;
-        }
-
+    public record Binding(Kind kind, Class<?> type) {
         @Override
         public String toString() {
             return kind + (type == null ? "" : " " + type.getName());
