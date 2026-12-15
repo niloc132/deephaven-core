@@ -89,6 +89,28 @@ public class TestNameResolver {
         assertNone(mismatches);
     }
 
+    // A dotted name in one NameExpr, which the parser creates (never the user): a fully qualified class or nothing.
+    @Test
+    public void dottedName() {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] dotted : new String[][] {
+                {"io.deephaven.util.QueryConstants", "CLASS:QueryConstants"},
+                {"java.util.Objects", "CLASS:Objects"},
+                {"no.such.Clazz", "UNRESOLVED"}}) {
+            final NameExpr name = new NameExpr(dotted[0]);
+            new NameResolver(PACKAGES, CLASSES, STATICS, Map.of()).resolve(name);
+            final String actual = name.containsData(NameResolver.BINDING)
+                    ? name.getData(NameResolver.BINDING).kind() + (name.getData(NameResolver.BINDING).type() == null
+                            ? ""
+                            : ":" + name.getData(NameResolver.BINDING).type().getSimpleName())
+                    : "none";
+            if (!actual.equals(dotted[1])) {
+                mismatches.add(dotted[0] + "\n    expected " + dotted[1] + "\n    actual   " + actual);
+            }
+        }
+        assertNone(mismatches);
+    }
+
     // Names anywhere in the tree: arguments, casts, array indexes, conditionals, unary operators, initializers.
     @Test
     public void nestedPositions() {

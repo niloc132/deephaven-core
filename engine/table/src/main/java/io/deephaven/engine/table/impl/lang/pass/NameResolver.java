@@ -72,6 +72,14 @@ public final class NameResolver {
     private Map<String, Class<?>> staticImportMembers;
 
     private Binding bind(final String name) {
+        if (name.indexOf('.') >= 0) {
+            // only the parser writes a dotted name into one NameExpr, and it is a fully qualified class
+            try {
+                return new Binding(Kind.CLASS, Thread.currentThread().getContextClassLoader().loadClass(name));
+            } catch (ClassNotFoundException e) {
+                return new Binding(Kind.UNRESOLVED, null);
+            }
+        }
         Class<?> type = variables.get(name);
         if (type != null) {
             return new Binding(Kind.VARIABLE, type);

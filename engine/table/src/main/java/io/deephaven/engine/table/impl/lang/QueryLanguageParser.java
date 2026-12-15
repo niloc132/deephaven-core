@@ -167,6 +167,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private final Map<String, Class<?>> nameLookupCache = new HashMap<>();
 
+    // Binds names, both those the user wrote and those the parser creates. Only under verifyAstChanges, where
+    // visit(NameExpr) checks the bindings against its own lookup.
+    private final NameResolver nameResolver;
+
     private final Map<String, Class<?>> staticImportLookupCache = new HashMap<>();
 
     // We need some class to represent null. We know for certain that this one won't be used...
@@ -329,6 +333,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         this.variableTypeArguments = variableTypeArguments == null ? Collections.emptyMap() : variableTypeArguments;
         this.queryScopeVariables = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
+        this.nameResolver = VERIFY_AST_CHANGES
+                ? new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables)
+                : null;
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
@@ -351,11 +358,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             WrapperNode wrapperNode = new WrapperNode(expr);
             expr.setParentNode(wrapperNode);
 
-            if (VERIFY_AST_CHANGES) {
-                // bindings for visit(NameExpr) to check against; the parser does not read them yet
-                new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables)
-                        .resolve(expr);
-            }
+            bindCreatedNames(expr);
 
             Class<?> type = expr.accept(this, VisitArgs.FULL);
 
@@ -455,6 +458,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             throw newException;
         }
+    }
+
+    /** Binds the names under {@code node}, which the user wrote or the parser just created; returns {@code node}. */
+    private <T extends Node> T bindCreatedNames(final T node) {
+        if (nameResolver != null) {
+            nameResolver.resolve(node);
+        }
+        return node;
     }
 
     // TODO BEFORE MERGE: remove with ParserOutputManifest.
@@ -1335,7 +1346,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     expressions[ei].replace(new DummyExpr());
 
                     expressions[ei] =
-                            new MethodCallExpr(new NameExpr("VectorConversions"), "nullSafeVectorToArray",
+                            new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")),
+                                    "nullSafeVectorToArray",
                                     new NodeList<>(expressions[ei]));
                     // To prevent JPY from unpacking a non-primitive array to make sure the result array is treated
                     // as a single argument
@@ -1369,8 +1381,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
                 expressions[ai].replace(new DummyExpr());
                 if (expressionTypes[ai] == NULL_CLASS) {
-                    expressions[ai] = new FieldAccessExpr(new NameExpr("io.deephaven.util.QueryConstants"),
-                            "NULL_" + argumentTypes[ai].getSimpleName().toUpperCase());
+                    expressions[ai] =
+                            new FieldAccessExpr(bindCreatedNames(new NameExpr("io.deephaven.util.QueryConstants")),
+                                    "NULL_" + argumentTypes[ai].getSimpleName().toUpperCase());
                 } else {
                     expressions[ai] = unboxArgument(expressions[ai], expressionTypes[ai], argumentTypes[ai]);
                 }
@@ -1378,8 +1391,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // note: the setArguments() bug does not arise here in practice, since nodes representing a Vector
                 // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
                 expressions[ai].replace(new DummyExpr());
-                expressions[ai] = new MethodCallExpr(new NameExpr("VectorConversions"), "nullSafeVectorToArray",
-                        new NodeList<>(expressions[ai]));
+                expressions[ai] =
+                        new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
+                                new NodeList<>(expressions[ai]));
                 expressionTypes[ai] = convertVector(expressionTypes[ai],
                         typeArguments[ai] == null ? null : typeArguments[ai][0]);
             }
@@ -1401,7 +1415,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
                 expressions[lastArgIndex].replace(new DummyExpr());
                 expressions[lastArgIndex] =
-                        new MethodCallExpr(new NameExpr("VectorConversions"), "nullSafeVectorToArray",
+                        new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
                                 new NodeList<>(expressions[lastArgIndex]));
                 expressionTypes[lastArgIndex] = convertVector(expressionTypes[lastArgIndex],
                         typeArguments[lastArgIndex] == null ? null : typeArguments[lastArgIndex][0]);
@@ -1474,10 +1488,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(NameExpr n, VisitArgs args) {
         final String nameStr = n.getNameAsString();
-        if (!VERIFY_AST_CHANGES || !n.containsData(NameResolver.BINDING)) {
+        if (!VERIFY_AST_CHANGES) {
             return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
         }
-        // a name the user wrote; names the parser creates while rewriting have no binding
+        if (!n.containsData(NameResolver.BINDING)) {
+            throw new ParserVerificationFailure("Name resolver did not bind " + nameStr);
+        }
         final NameResolver.Binding binding = n.getData(NameResolver.BINDING);
         final Class<?> type;
         try {
@@ -2100,11 +2116,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         Class<?> classB = getTypeWithCaching(n.getElseExpr());
 
         if (classA == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classB) != null) {
-            n.setThenExpr(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
-                    .getSimpleName().toUpperCase()));
+            n.setThenExpr(
+                    bindCreatedNames(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
+                            .getSimpleName().toUpperCase())));
             classA = n.getThenExpr().accept(this, VisitArgs.TYPE_ONLY);
         } else if (classB == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classA) != null) {
-            n.setElseExpr(new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase()));
+            n.setElseExpr(bindCreatedNames(
+                    new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase())));
             classB = n.getElseExpr().accept(this, VisitArgs.TYPE_ONLY);
         }
 
@@ -2482,7 +2500,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                  * @formatter:on
                  */
                 final MethodCallExpr callMethodCall =
-                        new MethodCallExpr(n.getNameAsExpression(), "call", n.getArguments());
+                        new MethodCallExpr(bindCreatedNames(n.getNameAsExpression()), "call", n.getArguments());
 
                 callMethodCall.setData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS,
                         new PyCallableDetails(null, methodName));
