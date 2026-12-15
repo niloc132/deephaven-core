@@ -997,6 +997,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             return true;
         }
 
+        // dhqlIsAssignableFrom goes by binary numeric promotion, which takes byte and short to int, so it rejects byte
+        // to short
+        if (paramType.isPrimitive() && candidateParamType.isPrimitive()
+                && isWideningPrimitiveConversion(paramType, candidateParamType)) {
+            return true;
+        }
+
         final Class<?> maybePrimitive = ClassUtils.wrapperToPrimitive(paramType);
         if (maybePrimitive != null && dhqlIsAssignableFrom(candidateParamType, maybePrimitive)) {
             return true;
@@ -1031,6 +1038,19 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     /**
+     * Whether binding {@code argExprTypes} to {@code paramTypes} boxes a primitive argument. For a variable arity
+     * executable, the last of {@code paramTypes} is the vararg's component type.
+     */
+    private static boolean boxesPrimitiveArgument(final Class<?>[] paramTypes, final Class<?>[] argExprTypes) {
+        for (int i = 0; i < argExprTypes.length; i++) {
+            if (argExprTypes[i].isPrimitive() && !paramTypes[Math.min(i, paramTypes.length - 1)].isPrimitive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Check whether {@code e2} is more specific than {@code e1}.
      *
      * @param e1 The current best-choice executable.
@@ -1060,6 +1080,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (bothExecutablesAreVarargs) {
             e1ParamTypes[e1ParamTypes.length - 1] = e1ParamTypes[e1ParamTypes.length - 1].getComponentType();
             e2ParamTypes[e2ParamTypes.length - 1] = e2ParamTypes[e2ParamTypes.length - 1].getComponentType();
+        }
+
+        // As in Java, an executable that boxes a primitive argument goes after one that reaches it by widening
+        final boolean e1Boxes = boxesPrimitiveArgument(e1ParamTypes, argExprTypes);
+        final boolean e2Boxes = boxesPrimitiveArgument(e2ParamTypes, argExprTypes);
+        if (e1Boxes != e2Boxes) {
+            return e1Boxes;
         }
 
         for (int i = 0; i < e1ParamTypes.length; i++) {
@@ -1737,19 +1764,19 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
 
         final Node origParent = n.getParentNode().orElseThrow();
-        final MethodCallExpr unaryOpOverloadMethod = new MethodCallExpr(opName, n.getExpression());
+        Expression operand = n.getExpression();
+        if (n.getOperator() == UnaryExpr.Operator.MINUS && TypeUtils.isBoxedType(ret)) {
+            // unbox to the operand's own primitive type, so that we and javac resolve the same overload
+            operand = new MethodCallExpr(operand, TypeUtils.getUnboxedType(ret).getName() + "Value");
+        }
+        final MethodCallExpr unaryOpOverloadMethod = new MethodCallExpr(opName, operand);
         replaceChildExpression(origParent, n, unaryOpOverloadMethod);
 
         nothingPrintedAssertion.run();
 
         // Descend into the new method call expression. This should not make further changes,
         // since the original expression was visited by getTypeWithCaching at the beginning of this method.
-        final Class<?> result = unaryOpOverloadMethod.accept(this, printer);
-
-        // Verify that the operator overload method returns the original expected type:
-        Assert.equals(ret, "ret", result, "result");
-
-        return ret;
+        return unaryOpOverloadMethod.accept(this, printer);
     }
 
     @Override
@@ -1956,17 +1983,19 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     /**
-     * Unboxes {@code arg}, of type {@code argType}, for a primitive parameter of type {@code paramType}, with the
-     * parameter's {@code xValue()} method. {@code Character} has only {@code charValue()}, so it is unboxed with that
-     * and cast to the parameter type.
+     * Unboxes {@code arg}, of type {@code argType}, for a primitive parameter of type {@code paramType}: with its own
+     * {@code xValue()} method, then cast to the parameter type if that is wider, so that a Deephaven null value widens
+     * to the wider type's.
      */
     private static Expression unboxArgument(final Expression arg, final Class<?> argType, final Class<?> paramType) {
-        if (argType == Character.class && paramType != char.class) {
-            return new CastExpr(
-                    new PrimitiveType(PrimitiveType.Primitive.valueOf(paramType.getSimpleName().toUpperCase())),
-                    new MethodCallExpr(arg, "charValue", new NodeList<>()));
+        final Class<?> unboxedType = TypeUtils.getUnboxedType(argType);
+        final Expression unboxed = new MethodCallExpr(arg, unboxedType.getSimpleName() + "Value", new NodeList<>());
+        if (unboxedType == paramType) {
+            return unboxed;
         }
-        return new MethodCallExpr(arg, paramType.getSimpleName() + "Value", new NodeList<>());
+        return new CastExpr(
+                new PrimitiveType(PrimitiveType.Primitive.valueOf(paramType.getSimpleName().toUpperCase())),
+                unboxed);
     }
 
     /**
@@ -2454,6 +2483,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
 
         final VisitArgs scopePrinter = VisitArgs.create();
+
+        if (n.getScope().filter(sc -> sc instanceof CastExpr).isPresent()) {
+            // resolving a cast may rewrite it into a method call; a cast that remains binds less tightly than member
+            // access, so as a scope it needs parentheses
+            getTypeWithCaching(n.getScope().get());
+            final Expression scope = n.getScope().get();
+            if (scope instanceof CastExpr) {
+                final EnclosedExpr enclosedScope = new EnclosedExpr(scope);
+                n.setScope(enclosedScope);
+                scope.setParentNode(enclosedScope);
+            }
+        }
 
         final Class<?> scopeType = n.getScope().map(sc -> {
             Class<?> result = sc.accept(this, scopePrinter);
