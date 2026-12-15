@@ -316,6 +316,53 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
+    // A dotted name is a class when it loads as one; else its scope's array length, nested class or public field. The
+    // leading segments of a qualified name fail alone, and the parser never visits them.
+    @Test
+    public void fieldAccess() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "Math.PI", "Math.PI:double Math:Math");
+        check(mismatches, "Integer.MAX_VALUE", "Integer.MAX_VALUE:int Integer:Integer");
+        check(mismatches, "IA.length", "IA.length:int IA:int[]");
+        check(mismatches, "java.lang.Integer.MAX_VALUE",
+                "java.lang.Integer.MAX_VALUE:int java.lang.Integer:Integer java.lang:FAIL java:FAIL");
+        check(mismatches, "java.util.Map.Entry",
+                "java.util.Map.Entry:Entry java.util.Map:Map java.util:FAIL java:FAIL");
+        check(mismatches, "S.nope", "S.nope:FAIL S:String");
+        assertNone(mismatches);
+    }
+
+    // As the parser, a class literal is typed as the raw Class.
+    @Test
+    public void classLiterals() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "Integer.class", "Integer.class:Class");
+        check(mismatches, "int[].class", "int[].class:Class");
+        check(mismatches, "Nope.class", "Nope.class:FAIL");
+        assertNone(mismatches);
+    }
+
+    // Indexing an array gives its component; indexing anything else is a get call.
+    @Test
+    public void arrayAccess() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "IA[0]", "IA[0]:int IA:int[] 0:int");
+        check(mismatches, "L[X]", "L[X]:String L:List X:int");
+        check(mismatches, "S[0]", "S[0]:FAIL S:String 0:int");
+        assertNone(mismatches);
+    }
+
+    // Array initializers are typed by their creation, not alone, as in the parser.
+    @Test
+    public void arrayCreation() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "new int[3]", "new int[3]:int[] 3:int");
+        check(mismatches, "new int[2][X]", "new int[2][X]:int[][] 2:int X:int");
+        check(mismatches, "new String[] { S }", "new String[] { S }:String[] { S }:- S:String");
+        check(mismatches, "new Nope[1]", "new Nope[1]:FAIL 1:int");
+        assertNone(mismatches);
+    }
+
     @Test
     public void callMembers() {
         final List<String> mismatches = new ArrayList<>();
@@ -323,7 +370,8 @@ public class TestTypeAttributor {
                 {"Math.abs(X)", "abs(int)"},
                 {"isNull(B)", "isNull(java.lang.Object)"},
                 {"Q.toString()", "toString()"},
-                {"new StringBuilder(S)", "java.lang.StringBuilder(java.lang.String)"}}) {
+                {"new StringBuilder(S)", "java.lang.StringBuilder(java.lang.String)"},
+                {"L[0]", "get(int)"}}) {
             final Expression parsed = attribute(c[0]);
             final String actual = parsed.containsData(TypeAttributor.MEMBER)
                     ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays

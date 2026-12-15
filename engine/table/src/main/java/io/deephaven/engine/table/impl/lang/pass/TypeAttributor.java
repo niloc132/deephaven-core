@@ -5,9 +5,13 @@ package io.deephaven.engine.table.impl.lang.pass;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.ArrayAccessExpr;
+import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
@@ -393,7 +397,11 @@ public final class TypeAttributor {
      * Python callable, stay untyped.
      */
     private void typeMethodCall(final MethodCallExpr n) {
-        final Expression scopeExpr = n.getScope().orElse(null);
+        typeCall(n, n.getScope().orElse(null), n.getNameAsString(), n.getArguments().toArray(new Expression[0]));
+    }
+
+    // Types n as a call of name on scopeExpr (null for an unqualified call) with args.
+    private void typeCall(final Expression n, final Expression scopeExpr, final String name, final Expression[] args) {
         Class<?> scopeType = null;
         Expression inferenceScope = scopeExpr;
         if (scopeExpr != null) {
@@ -410,31 +418,119 @@ public final class TypeAttributor {
                 inferenceScope = null;
             }
         }
-        final Expression[] args = n.getArguments().toArray(new Expression[0]);
         final Class<?>[] argTypes = argumentTypes(args);
         if (argTypes == null) {
             return;
         }
         final Class<?>[][] typeArgs = overloadResolver.typeArguments(args);
-        if (scopeExpr == null && "isNull".equals(n.getNameAsString()) && args.length == 1
+        if (scopeExpr == null && "isNull".equals(name) && args.length == 1
                 && TypeUtils.isBoxedType(argTypes[0]) && argTypes[0] != Boolean.class) {
             argTypes[0] = Object.class;
             typeArgs[0] = null;
         }
         final Method method;
         try {
-            method = overloadResolver.resolveMethod(scopeType, n.getNameAsString(), argTypes, typeArgs);
+            method = overloadResolver.resolveMethod(scopeType, name, argTypes, typeArgs);
         } catch (RuntimeException e) {
             n.setData(FAILURE, e.getMessage());
             return;
         }
-        if (OverloadResolver.isPotentialImplicitCall(n.getNameAsString(), method.getDeclaringClass())
+        if (OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())
                 || scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
             return;
         }
         n.setData(MEMBER, method);
         convertVectorArguments(method, argTypes, typeArgs);
         n.setData(TYPE, overloadResolver.inferReturnType(scopeType, inferenceScope, method, argTypes, typeArgs));
+    }
+
+    /**
+     * As the parser: the whole dotted name as a class first; else, by the scope's type, an array's length, a nested
+     * class, or a public field. A field of a Python object stays untyped.
+     */
+    private void typeFieldAccess(final FieldAccessExpr n) {
+        try {
+            final Class<?> wholeName = classLookup.findClass(n.toString());
+            if (wholeName != null) {
+                n.setData(TYPE, wholeName);
+                return;
+            }
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+            return;
+        }
+        final Expression scope = n.getScope();
+        if (scope.containsData(FAILURE)) {
+            n.setData(FAILURE, "Cannot resolve scope " + scope + " of " + n + ": " + scope.getData(FAILURE));
+            return;
+        }
+        if (!scope.containsData(TYPE)) {
+            return;
+        }
+        final Class<?> scopeType = scope.getData(TYPE);
+        final String fieldName = n.getNameAsString();
+        if (scopeType.isArray() && fieldName.equals("length")) {
+            n.setData(TYPE, int.class);
+            return;
+        }
+        final Class<?> nested = classLookup.findNestedClass(scopeType, fieldName);
+        if (nested != null) {
+            n.setData(TYPE, nested);
+            return;
+        }
+        if (scopeType == PyObject.class || PyCallableWrapper.class.isAssignableFrom(scopeType)) {
+            return;
+        }
+        try {
+            n.setData(TYPE, scopeType.getField(fieldName).getType());
+        } catch (NoSuchFieldException e) {
+            n.setData(FAILURE, "Cannot resolve field name " + fieldName + " of " + scopeType.getCanonicalName());
+        }
+    }
+
+    // As the parser: indexing an array gives its component type; indexing anything else is a call of get.
+    private void typeArrayAccess(final ArrayAccessExpr n) {
+        final Expression array = n.getName();
+        if (array.isLiteralExpr()) {
+            n.setData(FAILURE, "Invalid expression: indexing into literal value");
+            return;
+        }
+        if (!array.containsData(TYPE)) {
+            return;
+        }
+        final Class<?> arrayType = array.getData(TYPE);
+        if (arrayType.isArray()) {
+            n.setData(TYPE, arrayType.getComponentType());
+        } else {
+            typeCall(n, array, "get", new Expression[] {n.getIndex()});
+        }
+    }
+
+    // The element type with a dimension per level; the initializer is typed by this creation, not alone.
+    private static void typeArrayCreation(final ArrayCreationExpr n) {
+        final Type element = n.getElementType();
+        if (element.containsData(FAILURE)) {
+            n.setData(FAILURE, element.getData(FAILURE));
+            return;
+        }
+        if (!element.containsData(TYPE)) {
+            return;
+        }
+        Class<?> type = element.getData(TYPE);
+        for (int i = 0; i < n.getLevels().size(); i++) {
+            type = Array.newInstance(type, 0).getClass();
+        }
+        n.setData(TYPE, type);
+    }
+
+    // As the parser, a class literal is typed as the raw Class.
+    private static void typeClassLiteral(final ClassExpr n) {
+        final Type type = n.getType();
+        if (type.containsData(FAILURE)) {
+            n.setData(FAILURE, type.getData(FAILURE));
+        } else if (type.containsData(TYPE)) {
+            n.setData(TYPE, Class.class);
+        }
     }
 
     // A constructor call has its class. As the parser, an anonymous class body or an outer instance fails.
@@ -555,6 +651,14 @@ public final class TypeAttributor {
             typeMethodCall(n.asMethodCallExpr());
         } else if (n.isObjectCreationExpr()) {
             typeObjectCreation(n.asObjectCreationExpr());
+        } else if (n.isFieldAccessExpr()) {
+            typeFieldAccess(n.asFieldAccessExpr());
+        } else if (n.isArrayAccessExpr()) {
+            typeArrayAccess(n.asArrayAccessExpr());
+        } else if (n.isArrayCreationExpr()) {
+            typeArrayCreation(n.asArrayCreationExpr());
+        } else if (n.isClassExpr()) {
+            typeClassLiteral(n.asClassExpr());
         } else if (n.isEnclosedExpr()) {
             final Expression inner = n.asEnclosedExpr().getInner();
             if (inner.containsData(TYPE)) {

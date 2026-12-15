@@ -1075,6 +1075,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // An array access on something that's not an array should be replaced with a MethodCallExpr calling get()
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr newExpr = new MethodCallExpr(n.getName(), "get", NodeList.nodeList(n.getIndex()));
+            rewrittenFrom(newExpr, n);
             replaceChildExpression(origParent, n, newExpr);
             return newExpr.accept(typeRecorder, args);
         }
