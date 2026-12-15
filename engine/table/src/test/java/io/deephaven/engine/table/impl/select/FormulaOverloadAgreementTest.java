@@ -3,7 +3,6 @@
 //
 package io.deephaven.engine.table.impl.select;
 
-import io.deephaven.UncheckedDeephavenException;
 import io.deephaven.engine.context.ExecutionContext;
 import io.deephaven.engine.context.QueryScope;
 import io.deephaven.engine.table.Table;
@@ -57,8 +56,8 @@ public class FormulaOverloadAgreementTest extends FormulaBackendTestBase {
         }
     }
 
-    // The parser ranks li(long) and li(Integer) as a tie for an int argument and takes the first one reflection
-    // lists, so both declaration orders are tested.
+    // li(long) and li(Integer) in both declaration orders, so a binding cannot depend on the order reflection lists
+    // them.
     public static class LongFirst {
         public static long li(final long x) {
             return 200 + x;
@@ -143,22 +142,11 @@ public class FormulaOverloadAgreementTest extends FormulaBackendTestBase {
         assertAgree("Ov.fo(bd)", String.class, "Object:Double");
     }
 
-    // Javac widens an int argument to long before it boxes it, so li(X) binds li(long). Today a formula gets that only
-    // when reflection lists li(long) first, and otherwise fails to compile; the filter always runs li(long).
+    // As in Java, an int argument widens to long before it boxes, so li(X) binds li(long) in either declaration order.
     @Test
     public void intArgumentWidensBeforeBoxing() {
         for (final String expr : List.of("LongFirst.li(X)", "IntegerFirst.li(X)")) {
-            if (backend == Backend.HANDLES) {
-                assertAgree(expr, long.class, 201L);
-                continue;
-            }
-            try {
-                assertEquals(expr, List.of(201L), formulaValues(source(), expr));
-            } catch (final RuntimeException failure) {
-                assertCause("formula " + expr, failure, UncheckedDeephavenException.class,
-                        "incompatible types: long cannot be converted to java.lang.String");
-            }
-            assertEquals(expr, List.of(0L), filterPositions(source(), "java.util.Objects.equals(" + expr + ", 201L)"));
+            assertAgree(expr, long.class, 201L);
         }
     }
 
