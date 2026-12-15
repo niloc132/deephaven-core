@@ -341,7 +341,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         expression = convertBackticks(expression);
         expression = convertSingleEquals(expression);
 
-        final VisitArgs printer = VisitArgs.create();
         try {
             final Expression expr = JavaExpressionParser.parseExpression(expression);
             final boolean isConstantValueExpression = JavaExpressionParser.isConstantValueExpression(expr);
@@ -351,7 +350,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             WrapperNode wrapperNode = new WrapperNode(expr);
             expr.setParentNode(wrapperNode);
 
-            Class<?> type = expr.accept(this, printer);
+            Class<?> type = expr.accept(this, VisitArgs.FULL);
 
             if (type == null) {
                 throw new IllegalStateException("Parser returned null type!");
@@ -374,23 +373,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
 
             if (VERIFY_AST_CHANGES) {
-                final String visitorPrinterResult = printer.builder.toString();
-                // Before the LexicalPreservingPrinter check, which would hide a difference in any expression it
-                // rejects.
-                if (!printedSource.equals(visitorPrinterResult)) {
-                    throw new ParserVerificationFailure("Tree printer differs!\n" +
-                            "    Original printer result : " + visitorPrinterResult + ".\n" +
-                            "    Tree printer result     : " + printedSource);
-                }
-
                 parsedNode.setParentNode(null); // LexicalPreservingPrinter crashes on WrapperNode.
                 final String parserExpressionDumped = LexicalPreservingPrinter.print(parsedNode);
 
                 // Compare the output from the LexicalPreservingPrinter (after modifying the AST) with the
                 // output from the printer to ensure behavior is the same:
-                if (!parserExpressionDumped.equals(visitorPrinterResult)) {
+                if (!parserExpressionDumped.equals(printedSource)) {
                     throw new ParserVerificationFailure("Expression changed!\n" +
-                            "    Original printer result : " + visitorPrinterResult + ".\n" +
+                            "    Original printer result : " + printedSource + ".\n" +
                             "    Printed AST expression  : " + parserExpressionDumped);
                 }
             }
@@ -431,9 +421,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     .append("\n\nHaving trouble with the following expression:\n")
                     .append("Full expression           : ")
                     .append(expression)
-                    .append('\n')
-                    .append("Expression having trouble : ")
-                    .append(printer.builder)
                     .append('\n');
 
             final boolean VERBOSE_EXCEPTION_MESSAGES = verifyIdempotence || Configuration
@@ -575,19 +562,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         return ret.toString();
     }
 
-    private Class<?>[] printArguments(Expression[] arguments, VisitArgs printer) {
+    private Class<?>[] visitArguments(Expression[] arguments, VisitArgs printer) {
         ArrayList<Class<?>> types = new ArrayList<>();
-
-        printer.append('(');
-        for (int i = 0; i < arguments.length; i++) {
-            types.add(arguments[i].accept(this, printer.cloneWithCastingContext(null)));
-
-            if (i != arguments.length - 1) {
-                printer.append(", ");
-            }
+        for (final Expression argument : arguments) {
+            types.add(argument.accept(this, printer.cloneWithCastingContext(null)));
         }
-        printer.append(')');
-
         return types.toArray(new Class[0]);
     }
 
@@ -1262,7 +1241,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private Class<?> getTypeWithCaching(Node n) {
         if (!cachedTypes.containsKey(n)) {
-            Class<?> r = n.accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+            Class<?> r = n.accept(this, VisitArgs.TYPE_ONLY);
             cachedTypes.putIfAbsent(n, r);
         }
         return cachedTypes.get(n);
@@ -1488,8 +1467,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(NameExpr n, VisitArgs printer) {
         final String nameStr = n.getNameAsString();
-        printer.append(nameStr);
-
         return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
     }
 
@@ -1570,28 +1547,20 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     public Class<?> visit(PrimitiveType n, VisitArgs printer) {
         switch (n.getType()) {
             case BOOLEAN:
-                printer.append("boolean");
                 return boolean.class;
             case BYTE:
-                printer.append("byte");
                 return byte.class;
             case CHAR:
-                printer.append("char");
                 return char.class;
             case DOUBLE:
-                printer.append("double");
                 return double.class;
             case FLOAT:
-                printer.append("float");
                 return float.class;
             case INT:
-                printer.append("int");
                 return int.class;
             case LONG:
-                printer.append("long");
                 return long.class;
             case SHORT:
-                printer.append("short");
                 return short.class;
         }
 
@@ -1600,8 +1569,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ArrayAccessExpr n, VisitArgs printer) {
-        final Runnable nothingPrintedAssertion = getNothingPrintedAssertion(printer);
-
         /*
          * ArrayAccessExprs are permitted even when the 'array' is not really an array. The main use of this is for
          * Vectors, such as:
@@ -1620,13 +1587,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new IllegalStateException("Invalid expression: indexing into literal value");
         }
 
-        Class<?> type = n.getName().accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+        Class<?> type = n.getName().accept(this, VisitArgs.TYPE_ONLY);
 
         if (type.isArray()) {
             n.getName().accept(this, printer);
-            printer.append('[');
             n.getIndex().accept(this, printer);
-            printer.append(']');
 
             return type.getComponentType();
         } else {
@@ -1634,15 +1599,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr newExpr = new MethodCallExpr(n.getName(), "get", NodeList.nodeList(n.getIndex()));
             replaceChildExpression(origParent, n, newExpr);
-            nothingPrintedAssertion.run();
             return newExpr.accept(this, printer);
         }
     }
 
     @Override
     public Class<?> visit(final BinaryExpr n, VisitArgs printer) {
-        final Runnable assertNothingPrinted = getNothingPrintedAssertion(printer);
-
         BinaryExpr.Operator op = n.getOperator();
         final Node origParent = n.getParentNode().orElseThrow();
 
@@ -1657,7 +1619,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if ((lhType == String.class || rhType == String.class) && op == BinaryExpr.Operator.PLUS) {
 
             leftExpr.accept(this, printer);
-            printer.append(' ').append(getOperatorSymbol(op)).append(' ');
             rightExpr.accept(this, printer);
 
             return String.class;
@@ -1674,7 +1635,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (op == BinaryExpr.Operator.OR || op == BinaryExpr.Operator.AND || isPrimitiveBooleanOperation) {
 
             leftExpr.accept(this, printer);
-            printer.append(' ').append(getOperatorSymbol(op)).append(' ');
             rightExpr.accept(this, printer);
 
             return boolean.class;
@@ -1689,16 +1649,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
             newExpr.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
             replaceChildExpression(origParent, n, newExpr);
-
-
-            assertNothingPrinted.run();
             return newExpr.accept(this, printer);
         }
 
         if (op == BinaryExpr.Operator.EQUALS) {
             // Note that `isNull()` is the only method used here that's not from QueryLanguageFunctionUtils.
             if (leftExpr.isNullLiteralExpr()) {
-                if (printer.hasStringBuilder()) {
+                if (printer.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", rightExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
                     return isNullExpr.accept(this, printer);
@@ -1706,7 +1663,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 return boolean.class;
             }
             if (rightExpr.isNullLiteralExpr()) {
-                if (printer.hasStringBuilder()) {
+                if (printer.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", leftExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
                     return isNullExpr.accept(this, printer);
@@ -1719,12 +1676,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         String methodName = getOperatorName(op) + (isArray ? "Array" : "");
 
-        if (printer.hasStringBuilder()) {
+        if (printer.isFullVisit()) {
             final MethodCallExpr binaryOpOverloadMethod = new MethodCallExpr(methodName, n.getLeft(), n.getRight());
             replaceChildExpression(origParent, n, binaryOpOverloadMethod); // Replace the BinaryExpr with a method call,
                                                                            // e.g. `x==y` --> `eq(x, y)`
-
-            assertNothingPrinted.run();
             return binaryOpOverloadMethod.accept(this, printer);
         }
 
@@ -1732,31 +1687,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 getTypeArguments(n.getLeft(), n.getRight()));
     }
 
-    /**
-     * Creates a Procedure that can be used to assert that nothing has been written to the given {@code printer} since
-     * this method was called. This is used as a sanity check before calling
-     * {@link Node#accept(com.github.javaparser.ast.visitor.GenericVisitor, Object)} on a newly-created
-     * {@link Expression}.
-     * <p>
-     * The initial length of the {@code printer} is captured when the {@code Runnable} is created; an invocation of
-     * {@link Runnable#run()} will throw an exception if its length has changed since then.
-     *
-     * @param printer The printer whose initial length should be captured
-     */
-    @NotNull
-    private static Runnable getNothingPrintedAssertion(VisitArgs printer) {
-        if (!printer.hasStringBuilder()) {
-            return () -> {
-            };
-        }
-        final int initialLen = printer.builder.length();
-        return () -> Assert.eq(printer.builder.length(), "printer.builder.length()", initialLen, "initialLen");
-    }
-
-
     @Override
     public Class<?> visit(UnaryExpr n, VisitArgs printer) {
-        final Runnable nothingPrintedAssertion = getNothingPrintedAssertion(printer);
         final String opName;
 
         if (n.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
@@ -1776,12 +1708,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if (boolean.class.equals(ret)) {
             // primitive booleans don't need a 'not()' method; they can't be null anyway
-            printer.append('!');
-
             final Class<?> retForCheck = n.getExpression().accept(this, printer);
             Assert.equals(retForCheck, "retForCheck", ret, "ret");
 
-            if (isNonequalOpOverload && printer.hasStringBuilder()) {
+            if (isNonequalOpOverload && printer.isFullVisit()) {
                 // sanity checks -- the inner expression *must* be a BinaryExpr (for ==), and it must be replaced in
                 // this UnaryExpr with a MethodCallExpr (for "eq()" or possibly "isNull()").
                 final MethodCallExpr methodCall = (MethodCallExpr) n.getExpression();
@@ -1804,8 +1734,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final MethodCallExpr unaryOpOverloadMethod = new MethodCallExpr(opName, operand);
         replaceChildExpression(origParent, n, unaryOpOverloadMethod);
 
-        nothingPrintedAssertion.run();
-
         // Descend into the new method call expression. This should not make further changes,
         // since the original expression was visited by getTypeWithCaching at the beginning of this method.
         return unaryOpOverloadMethod.accept(this, printer);
@@ -1813,15 +1741,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(CastExpr n, VisitArgs printer) {
-        final Runnable nothingPrintedAssertion = getNothingPrintedAssertion(printer);
-
         // resolve the target type:
-        final Class<?> ret = n.getType().accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+        final Class<?> ret = n.getType().accept(this, VisitArgs.TYPE_ONLY);
         final String targetTypeSimpleName = ret.getSimpleName();
         final Expression origExprToCast = n.getExpression();
 
-        // retrieve the expression's type. (ignore the StringBuilder; just need the type.)
-        final Class<?> exprType = origExprToCast.accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+        // retrieve the expression's type
+        final Class<?> exprType = origExprToCast.accept(this, VisitArgs.TYPE_ONLY);
 
         final boolean fromPrimitive = exprType.isPrimitive();
         final boolean fromBoxedType = TypeUtils.isBoxedType(exprType);
@@ -1923,7 +1849,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 n.setExpression(unboxingCastExpr);
                 origExprToCast.setParentNode(unboxingCastExpr);
 
-                Class<?> unboxingMethodCallReturnType = unboxingCastExpr.accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+                Class<?> unboxingMethodCallReturnType = unboxingCastExpr.accept(this, VisitArgs.TYPE_ONLY);
                 Assert.equals(unboxingMethodCallReturnType, "unboxingMethodCallReturnType", unboxedExprType,
                         "unboxedExprType"); // verify type is as expected
             }
@@ -1954,7 +1880,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
             }
             replaceChildExpression(origParent, n, primitiveCastExpr);
-            nothingPrintedAssertion.run();
             Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(this, printer);
             // verify type is as expected:
             Assert.equals(primitiveCastMethodCallReturnType, "primitiveCastMethodCallReturnType", ret, "ret");
@@ -1981,18 +1906,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // TODO: unclear whether this matters with AST modifications/pretty printing,
             // but it's required for compatibility w/ original 'printer' method.
             EnclosedExpr newExpr = new EnclosedExpr(origExprToCast);
-            nothingPrintedAssertion.run();
             n.setExpression(newExpr);
             origExprToCast.setParentNode(newExpr);
         }
 
-        if (printer.hasStringBuilder()) {
-            /* Print the cast normally - "(targetType) (expression)" */
-            printer.append('(');
-            printer.append(n.getType().toString());
-            printer.append(')');
-            printer.append(' ');
-
+        if (printer.isFullVisit()) {
             n.getExpression().accept(this, printer);
         }
 
@@ -2121,8 +2039,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // First and foremost: is 'n' a class name?
         if ((ret = findClass(fullClassName)) != null) {
-            // n.toString() provides the full expression, *including* generics
-            printer.append(n.toString());
             return ret;
         }
 
@@ -2132,8 +2048,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             if (scopeClass != null) {
                 ret = findNestedClass(scopeClass, className);
                 if (ret != null) {
-                    printer.append('.');
-                    printer.append(className);
                     n.setData(JavaSourcePrinter.PRINT_WITHOUT_TYPE_ARGUMENTS, Boolean.TRUE);
                     return ret;
                 }
@@ -2146,11 +2060,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(ArrayType n, VisitArgs printer) {
         Class<?> ret = n.getElementType().accept(this, printer);
-
-        for (int i = 0; i < n.getArrayLevel(); i++) {
-            printer.append("[]");
-        }
-
         for (int i = 0; i < n.getArrayLevel(); i++) {
             ret = Array.newInstance(ret, 0).getClass();
         }
@@ -2166,10 +2075,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (classA == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classB) != null) {
             n.setThenExpr(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
                     .getSimpleName().toUpperCase()));
-            classA = n.getThenExpr().accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+            classA = n.getThenExpr().accept(this, VisitArgs.TYPE_ONLY);
         } else if (classB == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classA) != null) {
             n.setElseExpr(new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase()));
-            classB = n.getElseExpr().accept(this, VisitArgs.WITHOUT_STRING_BUILDER);
+            classB = n.getElseExpr().accept(this, VisitArgs.TYPE_ONLY);
         }
 
         if (classA == boolean.class && classB == Boolean.class) {
@@ -2190,13 +2099,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             uncastExpr.setParentNode(castExpr);
         }
 
-        if (printer.hasStringBuilder()) {
+        if (printer.isFullVisit()) {
             n.getCondition().accept(this, printer);
         }
 
-        printer.append(" ? ");
         classA = n.getThenExpr().accept(this, printer);
-        printer.append(" : ");
         classB = n.getElseExpr().accept(this, printer);
 
         boolean isAssignableFromA = dhqlIsAssignableFrom(classA, classB);
@@ -2216,11 +2123,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(EnclosedExpr n, VisitArgs printer) {
-        printer.append('(');
-        Class<?> ret = n.getInner().accept(this, printer);
-        printer.append(')');
-
-        return ret;
+        return n.getInner().accept(this, printer);
     }
 
     @Override
@@ -2229,7 +2132,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         String exprString = n.toString();
         if ((ret = findClass(exprString)) != null) {
             // Before we do anything: just see if the entire expression is just a class name.
-            printer.append(exprString);
             return ret;
         }
 
@@ -2249,9 +2151,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         Class<?> scopeType;
         if (scopeExpr instanceof FieldAccessExpr
                 && (scopeType = findClass(scopeName)) != null) {
-            // 'scope' was a class, and we found it - print 'scopeType' ourselves
-            printer.append(scopeName);
-        } else { // 'scope' was *not* a class; call accept() on it to print it and find its type.
+            // 'scope' was a class, and we found it
+        } else { // 'scope' was *not* a class; call accept() on it to find its type.
             try {
                 // The incoming VisitArgs might have a "casting context", meaning that it wants us to cast to
                 // the proper type at the end. But we have a scope, and that scope needs to be evaluated in
@@ -2300,16 +2201,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (ret == PyObject.class) {
             // This is a direct field access on a Python object which is wrapped in PyObject.class
             // and must be accessed through PyObject.getAttribute() method
-            printer.append('.').append("getAttribute(\"" + n.getNameAsString() + "\"");
-
             final NodeList<Expression> getAttributeArgs = new NodeList<>();
             getAttributeArgs.add(new StringLiteralExpr(n.getNameAsString()));
 
             if (printer.pythonCastContext != null) {
                 // The to-be-cast expr is a Python object field accessor
-                final String clsName = printer.pythonCastContext.getSimpleName();
-                printer.append(", " + clsName + ".class");
-
                 final ClassExpr targetType =
                         new ClassExpr(
                                 StaticJavaParser.parseClassOrInterfaceType(printer.pythonCastContext.getSimpleName()));
@@ -2318,7 +2214,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // Let's advertise to the caller the cast context type
                 ret = printer.pythonCastContext;
             }
-            printer.append(')');
 
             // replace the field access with the getAttribute() call
             // we do not need to visit() (since we already visited the scope)
@@ -2328,8 +2223,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     n.getParentNode().orElseThrow(),
                     n,
                     pyGetAttributeMethodCall);
-        } else {
-            printer.append('.').append(n.getNameAsString());
         }
         return ret;
     }
@@ -2338,17 +2231,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(CharLiteralExpr n, VisitArgs printer) {
-        printer.append('\'');
-        printer.append(n.getValue());
-        printer.append('\'');
-
         return char.class;
     }
 
     @Override
     public Class<?> visit(DoubleLiteralExpr n, VisitArgs printer) {
         String value = n.getValue();
-        printer.append(value);
         if (Character.toLowerCase(value.charAt(value.length() - 1)) == 'f') {
             return float.class;
         }
@@ -2358,7 +2246,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(IntegerLiteralExpr n, VisitArgs printer) {
-        final Runnable nothingPrintedAssertion = getNothingPrintedAssertion(printer);
         String origValue = n.getValue();
 
         /*
@@ -2377,11 +2264,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
             LongLiteralExpr newExpr = new LongLiteralExpr(origValue + 'L');
             replaceChildExpression(n.getParentNode().orElseThrow(), n, newExpr);
-            nothingPrintedAssertion.run();
             return newExpr.accept(this, printer);
         }
-
-        printer.append(origValue);
 
         return int.class;
     }
@@ -2392,7 +2276,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         // The value is not needed, so only the literal's form is checked. A hexadecimal or binary long literal is a
         // 64-bit pattern, so 0xFFFFFFFFFFFFFFFFL is -1L, which Long.parseLong rejects as out of range.
         integerLiteralRadix(origValue.substring(0, origValue.length() - 1));
-        printer.append(origValue);
 
         return long.class;
     }
@@ -2460,24 +2343,16 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(StringLiteralExpr n, VisitArgs printer) {
-        printer.append('"');
-        printer.append(n.getValue());
-        printer.append('"');
-
         return String.class;
     }
 
     @Override
     public Class<?> visit(BooleanLiteralExpr n, VisitArgs printer) {
-        printer.append(String.valueOf(n.getValue()));
-
         return boolean.class;
     }
 
     @Override
     public Class<?> visit(NullLiteralExpr n, VisitArgs printer) {
-        printer.append("null");
-
         return NULL_CLASS;
     }
 
@@ -2515,8 +2390,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
         }
 
-        final VisitArgs scopePrinter = VisitArgs.create();
-
         if (n.getScope().filter(sc -> sc instanceof CastExpr).isPresent()) {
             // resolving a cast may rewrite it into a method call; a cast that remains binds less tightly than member
             // access, so as a scope it needs parentheses
@@ -2529,15 +2402,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
         }
 
-        final Class<?> scopeType = n.getScope().map(sc -> {
-            Class<?> result = sc.accept(this, scopePrinter);
-            scopePrinter.append('.');
-            return result;
-        }).orElse(null);
+        // the scope gets a full visit even when the call does not
+        final Class<?> scopeType = n.getScope().map(sc -> sc.accept(this, VisitArgs.FULL)).orElse(null);
 
         final Expression[] argExpressions = getExpressionsArray(n.getArguments());
 
-        Class<?>[] expressionTypes = printArguments(argExpressions, VisitArgs.WITHOUT_STRING_BUILDER);
+        Class<?>[] expressionTypes = visitArguments(argExpressions, VisitArgs.TYPE_ONLY);
 
         // A null test on a numeric or Character box casts it to Object, binding isNull(T) rather than unboxing into
         // isNull(int), which would throw on a null box. isNull(T) still treats a box holding its type's null value as
@@ -2584,8 +2454,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                  * 2. the func will be called via CallableWrapper.call() method
                  * @formatter:on
                  */
-                Assert.eqZero(scopePrinter.builder.length(), "scopePrinter.builder.length()");
-
                 final MethodCallExpr callMethodCall =
                         new MethodCallExpr(n.getNameAsExpression(), "call", n.getArguments());
 
@@ -2648,10 +2516,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         || PyObject.class.isAssignableFrom(scopeType) && methodName.equals(GET_ATTRIBUTE_METHOD_NAME);
 
                 final Expression scopeExpr = n.getScope().orElseThrow();
-                if (isExplicitCall) {
-                    printer.append(scopePrinter);
-                    printer.append(methodName);
-                } else {
+                if (!isExplicitCall) {
                     final MethodCallExpr getAttributeCall = new MethodCallExpr(
                             scopeExpr,
                             GET_ATTRIBUTE_METHOD_NAME,
@@ -2669,7 +2534,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                             n.getArguments());
 
                     callMethodCall.setData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS,
-                            new PyCallableDetails(scopePrinter.builder.toString(), methodName));
+                            new PyCallableDetails(scopeExpr + ".", methodName));
 
                     // Replace the original method call we were visit()ing with the new one
                     replaceChildExpression(
@@ -2682,29 +2547,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 }
             }
         } else { // Groovy or Java method call (or explicit python call)
-            printer.append(scopePrinter);
             formulaMethodInvocations.add(method);
-
-            // Print method type arguments, if specified.
-            // (The parser ignores these, but they must be printed so that the printer output matches the printed AST.)
-            final Optional<NodeList<com.github.javaparser.ast.type.Type>> methodTypeArgs = n.getTypeArguments();
-            if (methodTypeArgs.isPresent()) {
-                printer.append('<');
-                NodeList<com.github.javaparser.ast.type.Type> get = methodTypeArgs.get();
-                for (int i = 0; i < get.size(); i++) {
-                    if (i > 0) {
-                        printer.append(", ");
-                    }
-                    com.github.javaparser.ast.type.Type typeArg = get.get(i);
-                    printer.append(typeArg.asString());
-                }
-                printer.append('>');
-            }
-
-            printer.append(methodName);
         }
 
-        final Class<?>[] argTypes = printArguments(convertedArgExpressions, printer);
+        final Class<?>[] argTypes = visitArguments(convertedArgExpressions, printer);
 
         // Attempt python function call vectorization.
         if (scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
@@ -3040,9 +2886,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ExpressionStmt n, VisitArgs printer) {
-        Class<?> ret = n.getExpression().accept(this, printer);
-        printer.append(';');
-        return ret;
+        return n.getExpression().accept(this, printer);
     }
 
     @Override
@@ -3054,13 +2898,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new UnsupportedOperationException(
                     "Creating an inner class instance from an outer instance is not supported: " + n);
         }
-        printer.append("new ");
-
         final Class<?> ret = n.getType().accept(this, printer);
 
         Expression[] expressions = getExpressionsArray(n.getArguments());
 
-        final Class<?>[] expressionTypes = printArguments(expressions, VisitArgs.WITHOUT_STRING_BUILDER);
+        final Class<?>[] expressionTypes = visitArguments(expressions, VisitArgs.TYPE_ONLY);
 
         final Class<?>[][] typeArguments = getTypeArguments(expressions);
 
@@ -3074,8 +2916,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         expressions = convertParameters(constructor, argumentTypes, expressionTypes, typeArguments, expressions);
         n.setArguments(NodeList.nodeList(expressions));
 
-        if (printer.hasStringBuilder()) {
-            printArguments(expressions, printer);
+        if (printer.isFullVisit()) {
+            visitArguments(expressions, printer);
         }
 
         return ret;
@@ -3083,40 +2925,22 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ArrayCreationExpr n, VisitArgs printer) {
-        printer.append("new ");
-
         Class<?> ret = n.getElementType().accept(this, printer);
 
         for (ArrayCreationLevel dim : n.getLevels()) {
-            printer.append('[');
             dim.accept(this, printer);
-            printer.append(']');
-
             ret = Array.newInstance(ret, 0).getClass();
         }
 
-        n.getInitializer().ifPresent(init -> {
-            printer.append(' ');
-            init.accept(this, printer);
-        });
+        n.getInitializer().ifPresent(init -> init.accept(this, printer));
         return ret;
     }
 
     @Override
     public Class<?> visit(ArrayInitializerExpr n, VisitArgs printer) {
-        printer.append('{');
-        if (n.getValues() != null) {
-            printer.append(' ');
-            for (Iterator<Expression> i = n.getValues().iterator(); i.hasNext();) {
-                Expression expr = i.next();
-                expr.accept(this, printer);
-                if (i.hasNext()) {
-                    printer.append(", ");
-                }
-            }
-            printer.append(' ');
+        for (final Expression value : n.getValues()) {
+            value.accept(this, printer);
         }
-        printer.append('}');
 
         // return null; the type is determined from the parent ArrayCreationExpr
         return null;
@@ -3125,7 +2949,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(ClassExpr n, VisitArgs printer) {
         Class<?> type = n.getType().accept(this, printer);
-        printer.append(".class");
         // noinspection ClassGetClass
         return type.getClass();
     }
@@ -3524,60 +3347,25 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     public static class VisitArgs {
-        public static VisitArgs WITHOUT_STRING_BUILDER = new VisitArgs(null, null);
-
-        public static VisitArgs create() {
-            return new VisitArgs(new StringBuilder(), null);
-        }
+        /** A visit that only needs the node's type; some rewrites wait for the full visit. */
+        public static final VisitArgs TYPE_ONLY = new VisitArgs(false, null);
+        /** A visit that also makes the rewrites a type-only visit skips. */
+        public static final VisitArgs FULL = new VisitArgs(true, null);
 
         public VisitArgs cloneWithCastingContext(Class<?> pythonCastContext) {
-            return new VisitArgs(builder, pythonCastContext);
+            return new VisitArgs(fullVisit, pythonCastContext);
         }
 
-        /**
-         * Underlying StringBuilder or 'null' if we don't need a buffer (i.e. if we are just running the visitor pattern
-         * to calculate a type and don't care about side effects).
-         */
-        private final StringBuilder builder;
+        private final boolean fullVisit;
         private final Class<?> pythonCastContext;
 
-        private VisitArgs(StringBuilder builder, Class<?> pythonCastContext) {
-            this.builder = builder;
+        private VisitArgs(boolean fullVisit, Class<?> pythonCastContext) {
+            this.fullVisit = fullVisit;
             this.pythonCastContext = pythonCastContext;
         }
 
-        public boolean hasStringBuilder() {
-            return builder != null;
-        }
-
-        /**
-         * Convenience method: forwards argument to 'builder' if 'builder' is not null
-         */
-        public VisitArgs append(String s) {
-            if (hasStringBuilder()) {
-                builder.append(s);
-            }
-            return this;
-        }
-
-        /**
-         * Convenience method: forwards argument to 'builder' if 'builder' is not null
-         */
-        public VisitArgs append(char c) {
-            if (hasStringBuilder()) {
-                builder.append(c);
-            }
-            return this;
-        }
-
-        /**
-         * Convenience method: forwards argument to 'builder' if 'builder' is not null
-         */
-        public VisitArgs append(VisitArgs va) {
-            if (hasStringBuilder() && va.hasStringBuilder()) {
-                builder.append(va.builder);
-            }
-            return this;
+        public boolean isFullVisit() {
+            return fullVisit;
         }
     }
 
