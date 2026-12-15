@@ -165,10 +165,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      */
     private final FormulaMethodInvocations formulaMethodInvocations = new FormulaMethodInvocations();
 
-    private final Map<String, Class<?>> nameLookupCache = new HashMap<>();
-
-    // Binds names, both those the user wrote and those the parser creates. Only under verifyAstChanges, where
-    // visit(NameExpr) checks the bindings against its own lookup.
+    // Binds names, both those the user wrote and those the parser creates.
     private final NameResolver nameResolver;
 
     private final Map<String, Class<?>> staticImportLookupCache = new HashMap<>();
@@ -333,9 +330,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         this.variableTypeArguments = variableTypeArguments == null ? Collections.emptyMap() : variableTypeArguments;
         this.queryScopeVariables = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
-        this.nameResolver = VERIFY_AST_CHANGES
-                ? new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables)
-                : null;
+        this.nameResolver =
+                new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables);
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
@@ -462,9 +458,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     /** Binds the names under {@code node}, which the user wrote or the parser just created; returns {@code node}. */
     private <T extends Node> T bindCreatedNames(final T node) {
-        if (nameResolver != null) {
-            nameResolver.resolve(node);
-        }
+        nameResolver.resolve(node);
         return node;
     }
 
@@ -1488,75 +1482,20 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(NameExpr n, VisitArgs args) {
         final String nameStr = n.getNameAsString();
-        if (!VERIFY_AST_CHANGES) {
-            return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
-        }
+        // every name is bound: the user's before the visit, the parser's where it creates them
         if (!n.containsData(NameResolver.BINDING)) {
-            throw new ParserVerificationFailure("Name resolver did not bind " + nameStr);
+            throw new IllegalStateException("Name was not bound: " + nameStr);
         }
         final NameResolver.Binding binding = n.getData(NameResolver.BINDING);
-        final Class<?> type;
-        try {
-            type = nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
-        } catch (ParserResolutionFailure e) {
-            if (binding.kind() != NameResolver.Kind.UNRESOLVED) {
-                throw new ParserVerificationFailure(
-                        "Name resolver differs for " + nameStr + ": parser fails, resolver " + binding);
-            }
-            throw e;
-        }
-        final boolean isVariable = variables.get(nameStr) != null;
-        if (type != binding.type() || isVariable != (binding.kind() == NameResolver.Kind.VARIABLE)) {
-            throw new ParserVerificationFailure("Name resolver differs for " + nameStr + ": parser "
-                    + (isVariable ? "VARIABLE " : "") + type.getName() + ", resolver " + binding);
-        }
-        return type;
-    }
-
-    private Class<?> resolveName(final String nameStr) {
-        /*
-        @formatter:off
-        JLS on how to resolve names: https://docs.oracle.com/javase/specs/jls/se11/html/jls-6.html#jls-6.5
-
-        The QueryLanguageParser doesn't work exactly this way (some cases are not relevant, and the work
-        is split between this class and the JavaParser library), but the behavior should be consistent with the spec.
-
-        Situations where this method will be called include:
-        - resolving a variable name (e.g. 'myObject')
-        - resolving a statically-imported field or class name (e.g. 'MyStaticNestedClass', 'myStaticVar')
-        - resolving a method invocation target (e.g. 'someName.myMethod()')
-
-        There is
-        1)  Simple names (i.e. name does not contain a '.'):
-                1. Check whether it's in the scope.
-                2. If it's not in the scope, see if it's a static import.
-                3. If it's not a static import, assume it's a class and look it up with 'findClass()'.
-        2)  Qualified names: just look up the name immediately with 'findClass()'
-
-        @formatter:on
-         */
-        Class<?> ret;
-        final boolean isSimpleName = nameStr.indexOf('.') < 0;
-        if (isSimpleName) {
-            ret = variables.get(nameStr);
-            if (ret != null) {
+        switch (binding.kind()) {
+            case VARIABLE:
                 variablesUsed.add(nameStr);
-                return ret;
-            }
-
-            ret = lookupStaticImport(nameStr);
-            if (ret != null) {
-                return ret;
-            }
+                return binding.type();
+            case UNRESOLVED:
+                throw new ParserResolutionFailure("Cannot find variable or class " + nameStr);
+            default:
+                return binding.type();
         }
-
-        // If we have not returned a result yet, then 'n' must be a class name. (Or something invalid.)
-        ret = findClass(nameStr);
-        if (ret != null) {
-            return ret;
-        }
-
-        throw new ParserResolutionFailure("Cannot find variable or class " + nameStr);
     }
 
     /**
