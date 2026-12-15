@@ -562,10 +562,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         return ret.toString();
     }
 
-    private Class<?>[] visitArguments(Expression[] arguments, VisitArgs printer) {
+    private Class<?>[] visitArguments(Expression[] arguments, VisitArgs args) {
         ArrayList<Class<?>> types = new ArrayList<>();
         for (final Expression argument : arguments) {
-            types.add(argument.accept(this, printer.cloneWithCastingContext(null)));
+            types.add(argument.accept(this, args.cloneWithCastingContext(null)));
         }
         return types.toArray(new Class[0]);
     }
@@ -1465,7 +1465,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
     @Override
-    public Class<?> visit(NameExpr n, VisitArgs printer) {
+    public Class<?> visit(NameExpr n, VisitArgs args) {
         final String nameStr = n.getNameAsString();
         return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
     }
@@ -1544,7 +1544,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(PrimitiveType n, VisitArgs printer) {
+    public Class<?> visit(PrimitiveType n, VisitArgs args) {
         switch (n.getType()) {
             case BOOLEAN:
                 return boolean.class;
@@ -1568,7 +1568,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ArrayAccessExpr n, VisitArgs printer) {
+    public Class<?> visit(ArrayAccessExpr n, VisitArgs args) {
         /*
          * ArrayAccessExprs are permitted even when the 'array' is not really an array. The main use of this is for
          * Vectors, such as:
@@ -1590,8 +1590,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         Class<?> type = n.getName().accept(this, VisitArgs.TYPE_ONLY);
 
         if (type.isArray()) {
-            n.getName().accept(this, printer);
-            n.getIndex().accept(this, printer);
+            n.getName().accept(this, args);
+            n.getIndex().accept(this, args);
 
             return type.getComponentType();
         } else {
@@ -1599,12 +1599,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr newExpr = new MethodCallExpr(n.getName(), "get", NodeList.nodeList(n.getIndex()));
             replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(this, printer);
+            return newExpr.accept(this, args);
         }
     }
 
     @Override
-    public Class<?> visit(final BinaryExpr n, VisitArgs printer) {
+    public Class<?> visit(final BinaryExpr n, VisitArgs args) {
         BinaryExpr.Operator op = n.getOperator();
         final Node origParent = n.getParentNode().orElseThrow();
 
@@ -1618,8 +1618,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if ((lhType == String.class || rhType == String.class) && op == BinaryExpr.Operator.PLUS) {
 
-            leftExpr.accept(this, printer);
-            rightExpr.accept(this, printer);
+            leftExpr.accept(this, args);
+            rightExpr.accept(this, args);
 
             return String.class;
         }
@@ -1634,8 +1634,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         || op == BinaryExpr.Operator.XOR);
         if (op == BinaryExpr.Operator.OR || op == BinaryExpr.Operator.AND || isPrimitiveBooleanOperation) {
 
-            leftExpr.accept(this, printer);
-            rightExpr.accept(this, printer);
+            leftExpr.accept(this, args);
+            rightExpr.accept(this, args);
 
             return boolean.class;
         }
@@ -1649,24 +1649,24 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
             newExpr.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
             replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(this, printer);
+            return newExpr.accept(this, args);
         }
 
         if (op == BinaryExpr.Operator.EQUALS) {
             // Note that `isNull()` is the only method used here that's not from QueryLanguageFunctionUtils.
             if (leftExpr.isNullLiteralExpr()) {
-                if (printer.isFullVisit()) {
+                if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", rightExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(this, printer);
+                    return isNullExpr.accept(this, args);
                 }
                 return boolean.class;
             }
             if (rightExpr.isNullLiteralExpr()) {
-                if (printer.isFullVisit()) {
+                if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", leftExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(this, printer);
+                    return isNullExpr.accept(this, args);
                 }
                 return boolean.class;
             }
@@ -1676,11 +1676,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         String methodName = getOperatorName(op) + (isArray ? "Array" : "");
 
-        if (printer.isFullVisit()) {
+        if (args.isFullVisit()) {
             final MethodCallExpr binaryOpOverloadMethod = new MethodCallExpr(methodName, n.getLeft(), n.getRight());
             replaceChildExpression(origParent, n, binaryOpOverloadMethod); // Replace the BinaryExpr with a method call,
                                                                            // e.g. `x==y` --> `eq(x, y)`
-            return binaryOpOverloadMethod.accept(this, printer);
+            return binaryOpOverloadMethod.accept(this, args);
         }
 
         return getMethodReturnType(null, methodName, new Class[] {lhType, rhType},
@@ -1688,7 +1688,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(UnaryExpr n, VisitArgs printer) {
+    public Class<?> visit(UnaryExpr n, VisitArgs args) {
         final String opName;
 
         if (n.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
@@ -1708,10 +1708,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if (boolean.class.equals(ret)) {
             // primitive booleans don't need a 'not()' method; they can't be null anyway
-            final Class<?> retForCheck = n.getExpression().accept(this, printer);
+            final Class<?> retForCheck = n.getExpression().accept(this, args);
             Assert.equals(retForCheck, "retForCheck", ret, "ret");
 
-            if (isNonequalOpOverload && printer.isFullVisit()) {
+            if (isNonequalOpOverload && args.isFullVisit()) {
                 // sanity checks -- the inner expression *must* be a BinaryExpr (for ==), and it must be replaced in
                 // this UnaryExpr with a MethodCallExpr (for "eq()" or possibly "isNull()").
                 final MethodCallExpr methodCall = (MethodCallExpr) n.getExpression();
@@ -1736,11 +1736,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // Descend into the new method call expression. This should not make further changes,
         // since the original expression was visited by getTypeWithCaching at the beginning of this method.
-        return unaryOpOverloadMethod.accept(this, printer);
+        return unaryOpOverloadMethod.accept(this, args);
     }
 
     @Override
-    public Class<?> visit(CastExpr n, VisitArgs printer) {
+    public Class<?> visit(CastExpr n, VisitArgs args) {
         // resolve the target type:
         final Class<?> ret = n.getType().accept(this, VisitArgs.TYPE_ONLY);
         final String targetTypeSimpleName = ret.getSimpleName();
@@ -1880,7 +1880,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
             }
             replaceChildExpression(origParent, n, primitiveCastExpr);
-            Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(this, printer);
+            Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(this, args);
             // verify type is as expected:
             Assert.equals(primitiveCastMethodCallReturnType, "primitiveCastMethodCallReturnType", ret, "ret");
             return primitiveCastMethodCallReturnType;
@@ -1910,8 +1910,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             origExprToCast.setParentNode(newExpr);
         }
 
-        if (printer.isFullVisit()) {
-            n.getExpression().accept(this, printer);
+        if (args.isFullVisit()) {
+            n.getExpression().accept(this, args);
         }
 
         return ret;
@@ -2029,7 +2029,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ClassOrInterfaceType n, VisitArgs printer) {
+    public Class<?> visit(ClassOrInterfaceType n, VisitArgs args) {
         Class<?> ret;
         final ClassOrInterfaceType scope = n.getScope().orElse(null);
         final String className = n.getNameAsString();
@@ -2044,7 +2044,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // If not, 'className' should be a nested class of the scope type.
         if (scope != null) {
-            Class<?> scopeClass = scope.accept(this, printer);
+            Class<?> scopeClass = scope.accept(this, args);
             if (scopeClass != null) {
                 ret = findNestedClass(scopeClass, className);
                 if (ret != null) {
@@ -2058,8 +2058,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ArrayType n, VisitArgs printer) {
-        Class<?> ret = n.getElementType().accept(this, printer);
+    public Class<?> visit(ArrayType n, VisitArgs args) {
+        Class<?> ret = n.getElementType().accept(this, args);
         for (int i = 0; i < n.getArrayLevel(); i++) {
             ret = Array.newInstance(ret, 0).getClass();
         }
@@ -2068,7 +2068,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ConditionalExpr n, VisitArgs printer) {
+    public Class<?> visit(ConditionalExpr n, VisitArgs args) {
         Class<?> classA = getTypeWithCaching(n.getThenExpr());
         Class<?> classB = getTypeWithCaching(n.getElseExpr());
 
@@ -2099,12 +2099,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             uncastExpr.setParentNode(castExpr);
         }
 
-        if (printer.isFullVisit()) {
-            n.getCondition().accept(this, printer);
+        if (args.isFullVisit()) {
+            n.getCondition().accept(this, args);
         }
 
-        classA = n.getThenExpr().accept(this, printer);
-        classB = n.getElseExpr().accept(this, printer);
+        classA = n.getThenExpr().accept(this, args);
+        classB = n.getElseExpr().accept(this, args);
 
         boolean isAssignableFromA = dhqlIsAssignableFrom(classA, classB);
         boolean isAssignableFromB = dhqlIsAssignableFrom(classB, classA);
@@ -2122,12 +2122,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(EnclosedExpr n, VisitArgs printer) {
-        return n.getInner().accept(this, printer);
+    public Class<?> visit(EnclosedExpr n, VisitArgs args) {
+        return n.getInner().accept(this, args);
     }
 
     @Override
-    public Class<?> visit(FieldAccessExpr n, VisitArgs printer) {
+    public Class<?> visit(FieldAccessExpr n, VisitArgs args) {
         Class<?> ret; // the result type of this FieldAccessExpr (i.e. the type of the field)
         String exprString = n.toString();
         if ((ret = findClass(exprString)) != null) {
@@ -2157,7 +2157,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // The incoming VisitArgs might have a "casting context", meaning that it wants us to cast to
                 // the proper type at the end. But we have a scope, and that scope needs to be evaluated in
                 // a non-casting context. So we provide that here.
-                scopeType = scopeExpr.accept(this, printer.cloneWithCastingContext(null));
+                scopeType = scopeExpr.accept(this, args.cloneWithCastingContext(null));
             } catch (RuntimeException e) {
                 throw new ParserResolutionFailure("Cannot resolve scope." +
                         "\n    Expression : " + exprString +
@@ -2204,15 +2204,15 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final NodeList<Expression> getAttributeArgs = new NodeList<>();
             getAttributeArgs.add(new StringLiteralExpr(n.getNameAsString()));
 
-            if (printer.pythonCastContext != null) {
+            if (args.pythonCastContext != null) {
                 // The to-be-cast expr is a Python object field accessor
                 final ClassExpr targetType =
                         new ClassExpr(
-                                StaticJavaParser.parseClassOrInterfaceType(printer.pythonCastContext.getSimpleName()));
+                                StaticJavaParser.parseClassOrInterfaceType(args.pythonCastContext.getSimpleName()));
                 getAttributeArgs.add(targetType);
 
                 // Let's advertise to the caller the cast context type
-                ret = printer.pythonCastContext;
+                ret = args.pythonCastContext;
             }
 
             // replace the field access with the getAttribute() call
@@ -2230,12 +2230,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // ---------- LITERALS: ----------
 
     @Override
-    public Class<?> visit(CharLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(CharLiteralExpr n, VisitArgs args) {
         return char.class;
     }
 
     @Override
-    public Class<?> visit(DoubleLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(DoubleLiteralExpr n, VisitArgs args) {
         String value = n.getValue();
         if (Character.toLowerCase(value.charAt(value.length() - 1)) == 'f') {
             return float.class;
@@ -2245,7 +2245,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(IntegerLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(IntegerLiteralExpr n, VisitArgs args) {
         String origValue = n.getValue();
 
         /*
@@ -2264,14 +2264,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
             LongLiteralExpr newExpr = new LongLiteralExpr(origValue + 'L');
             replaceChildExpression(n.getParentNode().orElseThrow(), n, newExpr);
-            return newExpr.accept(this, printer);
+            return newExpr.accept(this, args);
         }
 
         return int.class;
     }
 
     @Override
-    public Class<?> visit(LongLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(LongLiteralExpr n, VisitArgs args) {
         final String origValue = n.getValue();
         // The value is not needed, so only the literal's form is checked. A hexadecimal or binary long literal is a
         // 64-bit pattern, so 0xFFFFFFFFFFFFFFFFL is -1L, which Long.parseLong rejects as out of range.
@@ -2342,17 +2342,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(StringLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(StringLiteralExpr n, VisitArgs args) {
         return String.class;
     }
 
     @Override
-    public Class<?> visit(BooleanLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(BooleanLiteralExpr n, VisitArgs args) {
         return boolean.class;
     }
 
     @Override
-    public Class<?> visit(NullLiteralExpr n, VisitArgs printer) {
+    public Class<?> visit(NullLiteralExpr n, VisitArgs args) {
         return NULL_CLASS;
     }
 
@@ -2368,7 +2368,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(MethodCallExpr n, VisitArgs printer) {
+    public Class<?> visit(MethodCallExpr n, VisitArgs args) {
 
         // A query-scope variable holding a box is read as its primitive; cast it back to its box to call a method on
         // it. A cast records no method invocation, and its type name cannot be shadowed by a column.
@@ -2475,7 +2475,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
                             callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).setCasted(true);
                             try {
-                                return castExpr.accept(this, printer);
+                                return castExpr.accept(this, args);
                             } catch (Exception e) {
                                 // exceptions could be thrown by {@link #tryVectorizePythonCallable}
                                 replaceChildExpression(
@@ -2484,7 +2484,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                                         callMethodCall);
                                 callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)
                                         .setCasted(false);
-                                return callMethodCall.accept(this, printer);
+                                return callMethodCall.accept(this, args);
                             }
                         }
                     }
@@ -2494,7 +2494,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         n,
                         callMethodCall);
 
-                return callMethodCall.accept(this, printer);
+                return callMethodCall.accept(this, args);
             } else {
                 /*
                  * @formatter:off
@@ -2543,14 +2543,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                             callMethodCall);
 
                     // Determine return type by visiting the new method call
-                    return callMethodCall.accept(this, printer);
+                    return callMethodCall.accept(this, args);
                 }
             }
         } else { // Groovy or Java method call (or explicit python call)
             formulaMethodInvocations.add(method);
         }
 
-        final Class<?>[] argTypes = visitArguments(convertedArgExpressions, printer);
+        final Class<?>[] argTypes = visitArguments(convertedArgExpressions, args);
 
         // Attempt python function call vectorization.
         if (scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
@@ -2885,12 +2885,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ExpressionStmt n, VisitArgs printer) {
-        return n.getExpression().accept(this, printer);
+    public Class<?> visit(ExpressionStmt n, VisitArgs args) {
+        return n.getExpression().accept(this, args);
     }
 
     @Override
-    public Class<?> visit(ObjectCreationExpr n, VisitArgs printer) {
+    public Class<?> visit(ObjectCreationExpr n, VisitArgs args) {
         if (n.getAnonymousClassBody().isPresent()) {
             throw new UnsupportedOperationException("Anonymous classes are not supported: " + n);
         }
@@ -2898,7 +2898,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new UnsupportedOperationException(
                     "Creating an inner class instance from an outer instance is not supported: " + n);
         }
-        final Class<?> ret = n.getType().accept(this, printer);
+        final Class<?> ret = n.getType().accept(this, args);
 
         Expression[] expressions = getExpressionsArray(n.getArguments());
 
@@ -2916,30 +2916,30 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         expressions = convertParameters(constructor, argumentTypes, expressionTypes, typeArguments, expressions);
         n.setArguments(NodeList.nodeList(expressions));
 
-        if (printer.isFullVisit()) {
-            visitArguments(expressions, printer);
+        if (args.isFullVisit()) {
+            visitArguments(expressions, args);
         }
 
         return ret;
     }
 
     @Override
-    public Class<?> visit(ArrayCreationExpr n, VisitArgs printer) {
-        Class<?> ret = n.getElementType().accept(this, printer);
+    public Class<?> visit(ArrayCreationExpr n, VisitArgs args) {
+        Class<?> ret = n.getElementType().accept(this, args);
 
         for (ArrayCreationLevel dim : n.getLevels()) {
-            dim.accept(this, printer);
+            dim.accept(this, args);
             ret = Array.newInstance(ret, 0).getClass();
         }
 
-        n.getInitializer().ifPresent(init -> init.accept(this, printer));
+        n.getInitializer().ifPresent(init -> init.accept(this, args));
         return ret;
     }
 
     @Override
-    public Class<?> visit(ArrayInitializerExpr n, VisitArgs printer) {
+    public Class<?> visit(ArrayInitializerExpr n, VisitArgs args) {
         for (final Expression value : n.getValues()) {
-            value.accept(this, printer);
+            value.accept(this, args);
         }
 
         // return null; the type is determined from the parent ArrayCreationExpr
@@ -2947,8 +2947,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     @Override
-    public Class<?> visit(ClassExpr n, VisitArgs printer) {
-        Class<?> type = n.getType().accept(this, printer);
+    public Class<?> visit(ClassExpr n, VisitArgs args) {
+        Class<?> type = n.getType().accept(this, args);
         // noinspection ClassGetClass
         return type.getClass();
     }
@@ -2956,17 +2956,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // ---------- METHOD REFERENCES: ----------
 
     @Override
-    public Class<?> visit(TypeExpr n, VisitArgs printer) {
+    public Class<?> visit(TypeExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("TypeExpr Operation not supported");
-        // return n.getType().accept(this, printer);
+        // return n.getType().accept(this, args);
     }
 
     @Override
-    public Class<?> visit(MethodReferenceExpr n, VisitArgs printer) {
+    public Class<?> visit(MethodReferenceExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("MethodReferenceExpr Operation not supported");
 
         // Expression scope = n.getScope();
-        // Class scopeType = scope.accept(this, printer);
+        // Class scopeType = scope.accept(this, args);
         //
         // String methodName = n.getIdentifier();
         //
@@ -3042,242 +3042,242 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // ---------- UNSUPPORTED: ----------
 
     @Override
-    public Class<?> visit(AnnotationDeclaration n, VisitArgs printer) {
+    public Class<?> visit(AnnotationDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("AnnotationDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(AnnotationMemberDeclaration n, VisitArgs printer) {
+    public Class<?> visit(AnnotationMemberDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("AnnotationMemberDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(AssertStmt n, VisitArgs printer) {
+    public Class<?> visit(AssertStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("AssertStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(AssignExpr n, VisitArgs printer) {
+    public Class<?> visit(AssignExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("AssignExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(BlockComment n, VisitArgs printer) {
+    public Class<?> visit(BlockComment n, VisitArgs args) {
         throw new UnsupportedOperationException("BlockComment Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(BlockStmt n, VisitArgs printer) {
+    public Class<?> visit(BlockStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("BlockStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(BreakStmt n, VisitArgs printer) {
+    public Class<?> visit(BreakStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("BreakStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(CatchClause n, VisitArgs printer) {
+    public Class<?> visit(CatchClause n, VisitArgs args) {
         throw new UnsupportedOperationException("CatchClause Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ClassOrInterfaceDeclaration n, VisitArgs printer) {
+    public Class<?> visit(ClassOrInterfaceDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("ClassOrInterfaceDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(CompilationUnit n, VisitArgs printer) {
+    public Class<?> visit(CompilationUnit n, VisitArgs args) {
         throw new UnsupportedOperationException("CompilationUnit Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ConstructorDeclaration n, VisitArgs printer) {
+    public Class<?> visit(ConstructorDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("ConstructorDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ContinueStmt n, VisitArgs printer) {
+    public Class<?> visit(ContinueStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("ContinueStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(DoStmt n, VisitArgs printer) {
+    public Class<?> visit(DoStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("DoStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(EmptyStmt n, VisitArgs printer) {
+    public Class<?> visit(EmptyStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("EmptyStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(EnumConstantDeclaration n, VisitArgs printer) {
+    public Class<?> visit(EnumConstantDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("EnumConstantDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(EnumDeclaration n, VisitArgs printer) {
+    public Class<?> visit(EnumDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("EnumDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ExplicitConstructorInvocationStmt n, VisitArgs printer) {
+    public Class<?> visit(ExplicitConstructorInvocationStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("ExplicitConstructorInvocationStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(FieldDeclaration n, VisitArgs printer) {
+    public Class<?> visit(FieldDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("FieldDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ForStmt n, VisitArgs printer) {
+    public Class<?> visit(ForStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("ForStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(IfStmt n, VisitArgs printer) {
+    public Class<?> visit(IfStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("IfStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ImportDeclaration n, VisitArgs printer) {
+    public Class<?> visit(ImportDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("ImportDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(InitializerDeclaration n, VisitArgs printer) {
+    public Class<?> visit(InitializerDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("InitializerDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(InstanceOfExpr n, VisitArgs printer) {
+    public Class<?> visit(InstanceOfExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("InstanceOfExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(TraditionalJavadocComment n, VisitArgs printer) {
+    public Class<?> visit(TraditionalJavadocComment n, VisitArgs args) {
         throw new UnsupportedOperationException("TraditionalJavadocComment Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(MarkdownComment n, VisitArgs printer) {
+    public Class<?> visit(MarkdownComment n, VisitArgs args) {
         throw new UnsupportedOperationException("MarkdownComment Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(LabeledStmt n, VisitArgs printer) {
+    public Class<?> visit(LabeledStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("LabeledStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(LambdaExpr n, VisitArgs printer) {
+    public Class<?> visit(LambdaExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("LambdaExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(LineComment n, VisitArgs printer) {
+    public Class<?> visit(LineComment n, VisitArgs args) {
         throw new UnsupportedOperationException("LineComment Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(MarkerAnnotationExpr n, VisitArgs printer) {
+    public Class<?> visit(MarkerAnnotationExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("MarkerAnnotationExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(MemberValuePair n, VisitArgs printer) {
+    public Class<?> visit(MemberValuePair n, VisitArgs args) {
         throw new UnsupportedOperationException("MemberValuePair Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(MethodDeclaration n, VisitArgs printer) {
+    public Class<?> visit(MethodDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("MethodDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(NormalAnnotationExpr n, VisitArgs printer) {
+    public Class<?> visit(NormalAnnotationExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("NormalAnnotationExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(PackageDeclaration n, VisitArgs printer) {
+    public Class<?> visit(PackageDeclaration n, VisitArgs args) {
         throw new UnsupportedOperationException("PackageDeclaration Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(Parameter n, VisitArgs printer) {
+    public Class<?> visit(Parameter n, VisitArgs args) {
         throw new UnsupportedOperationException("Parameter Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ReturnStmt n, VisitArgs printer) {
+    public Class<?> visit(ReturnStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("ReturnStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(SingleMemberAnnotationExpr n, VisitArgs printer) {
+    public Class<?> visit(SingleMemberAnnotationExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("SingleMemberAnnotationExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(SuperExpr n, VisitArgs printer) {
+    public Class<?> visit(SuperExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("SuperExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(SwitchStmt n, VisitArgs printer) {
+    public Class<?> visit(SwitchStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("SwitchStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(SynchronizedStmt n, VisitArgs printer) {
+    public Class<?> visit(SynchronizedStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("SynchronizedStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ThisExpr n, VisitArgs printer) {
+    public Class<?> visit(ThisExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("ThisExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(ThrowStmt n, VisitArgs printer) {
+    public Class<?> visit(ThrowStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("ThrowStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(TryStmt n, VisitArgs printer) {
+    public Class<?> visit(TryStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("TryStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(TypeParameter n, VisitArgs printer) {
+    public Class<?> visit(TypeParameter n, VisitArgs args) {
         throw new UnsupportedOperationException("TypeParameter Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(VariableDeclarationExpr n, VisitArgs printer) {
+    public Class<?> visit(VariableDeclarationExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("VariableDeclarationExpr Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(VariableDeclarator n, VisitArgs printer) {
+    public Class<?> visit(VariableDeclarator n, VisitArgs args) {
         throw new UnsupportedOperationException("VariableDeclarator Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(VoidType n, VisitArgs printer) {
+    public Class<?> visit(VoidType n, VisitArgs args) {
         throw new UnsupportedOperationException("VoidType Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(WhileStmt n, VisitArgs printer) {
+    public Class<?> visit(WhileStmt n, VisitArgs args) {
         throw new UnsupportedOperationException("WhileStmt Operation not supported!");
     }
 
     @Override
-    public Class<?> visit(WildcardType n, VisitArgs printer) {
+    public Class<?> visit(WildcardType n, VisitArgs args) {
         throw new UnsupportedOperationException("WildcardType Operation not supported!");
     }
 
