@@ -9,6 +9,7 @@ import io.deephaven.engine.context.QueryScope;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.TableTools;
+import io.deephaven.vector.IntVectorDirect;
 import org.junit.Assume;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -16,8 +17,10 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.List;
 
+import static io.deephaven.engine.util.TableTools.booleanCol;
 import static io.deephaven.engine.util.TableTools.byteCol;
 import static io.deephaven.engine.util.TableTools.charCol;
+import static io.deephaven.engine.util.TableTools.col;
 import static io.deephaven.engine.util.TableTools.intCol;
 import static io.deephaven.engine.util.TableTools.shortCol;
 import static io.deephaven.util.QueryConstants.NULL_BYTE;
@@ -171,6 +174,79 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
         assertColumn("-(X > 1 ? Boxes.box(X) : Boxes.box(10))", int.class, -10, -2);
         assertFormulaAndFilterThrow(source(), "-(X > 1 ? Boxes.nul() : Boxes.box(X))", NullPointerException.class);
+    }
+
+    // Row 0 takes the else branch, row 1 the then branch, where Z is null.
+    private static Table mixed() {
+        return TableTools.newTable(intCol("X", 1, 2), booleanCol("Z", true, null),
+                col("IA", new int[] {1}, new int[] {2}), col("IV", new IntVectorDirect(1), new IntVectorDirect(2)));
+    }
+
+    // Branches of unrelated reference types, or boxes of different numeric types, are rejected; Java types the first
+    // as their least upper bound and unboxes and promotes the second. Not decided for the new backend.
+    @Test
+    public void mismatchedBranchesRejected() {
+        Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
+        ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
+        for (final String expr : List.of(
+                // reference types
+                "X > 1 ? Boxes.box(X) : `s`", "(X > 1 ? Boxes.box(X) : `s`).toString()",
+                "X > 1 ? java.math.BigDecimal.ONE : X", "X > 1 ? java.time.Instant.EPOCH : `s`", "X > 1 ? 'a' : `s`",
+                "X > 1 ? Z : `s`", "X > 1 ? IA : IV",
+                // boxes of different numeric types
+                "X > 1 ? Boxes.box(X) : Long.valueOf(2L)", "X > 1 ? Boxes.box(X) : 2L", "X > 1 ? Boxes.box(X) : 2.5",
+                "X > 1 ? Character.valueOf('a') : 1")) {
+            assertIncompatible("formula " + expr, formulaFailure(mixed(), expr));
+            final String predicate = "java.util.Objects.equals((" + expr + "), null)";
+            assertIncompatible("filter " + predicate, filterFailure(mixed(), predicate));
+        }
+    }
+
+    // A null literal beside a box types the conditional as the primitive, holding the primitive's null, so a
+    // primitive parameter receives NULL_INT where Java would unbox null and throw. A null box throws instead
+    // (boxedConditionalAsPrimitive).
+    @Test
+    public void nullLiteralBesideBox() {
+        ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
+        assertColumn("X > 1 ? Boxes.box(X) : null", int.class, null, 2);
+        assertColumn("X > 1 ? null : Boxes.box(X)", int.class, 1, null);
+        assertColumn("Integer.toString(X > 1 ? Boxes.box(X) : null)", String.class, "-2147483648", "2");
+        assertColumn("X > 1 ? 1.5 : null", double.class, null, 1.5);
+        assertColumn("X > 1 ? 'a' : null", char.class, null, 'a');
+        assertColumn("X > 1 ? 7L : null", long.class, null, 7L);
+        for (final String expr : List.of("X > 1 ? Boxes.box(X) : null", "X > 1 ? null : Boxes.box(X)",
+                "Integer.toString(X > 1 ? Boxes.box(X) : null)", "X > 1 ? 1.5 : null", "X > 1 ? 'a' : null",
+                "X > 1 ? 7L : null")) {
+            assertFormulaAndFilter(source(), expr, formulaValues(source(), expr).toArray());
+        }
+        assertFormulaAndFilter(source(), "(X > 1 ? Boxes.box(X) : null) == null", true, false);
+    }
+
+    // A Boolean column or null beside a boolean keeps the nullable Boolean, and `!` passes its null through where
+    // Java would unbox and throw. As a filter predicate a null result throws, as a plain Boolean column does.
+    @Test
+    public void booleanBranchStaysNullable() {
+        final Table t = mixed();
+        assertEquals(Boolean.class, formulaType(t, "X > 1 ? Z : false"));
+        assertEquals(Boolean.class, formulaType(t, "X > 1 ? true : null"));
+        assertFormulaAndFilter(t, "X > 1 ? Z : false", false, null);
+        assertFormulaAndFilter(t, "!(X > 1 ? Z : true)", false, null);
+        assertFormulaAndFilter(t, "X > 1 ? true : null", null, true);
+        assertFormulaAndFilter(t, "(X > 1 ? Z : null) == null", true, true);
+        for (final String expr : List.of("Z", "X > 1 ? Z : false", "!(X > 1 ? Z : true)", "X > 1 ? true : null")) {
+            assertCause("filter " + expr, filterFailure(t, expr), NullPointerException.class, "");
+        }
+    }
+
+    // A conditional of boxes binds String.valueOf(int), so a null chosen branch throws; Java binds
+    // valueOf(Object) and gives "null". Not decided for the new backend.
+    @Test
+    public void boxedConditionalBindsPrimitiveOverload() {
+        Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
+        ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
+        assertFormulaAndFilter(source(), "String.valueOf(X > 1 ? Boxes.box(X) : Boxes.box(9))", "9", "2");
+        assertFormulaAndFilterThrow(source(), "String.valueOf(X > 1 ? Boxes.nul() : Boxes.box(X))",
+                NullPointerException.class);
     }
 
     private static void assertIncompatible(final String what, final Throwable failure) {
