@@ -6,6 +6,7 @@ package io.deephaven.engine.table.impl.lang.pass;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import io.deephaven.engine.table.impl.lang.JavaExpressionParser;
+import io.deephaven.engine.table.impl.lang.QueryLanguageFunctionUtils;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.util.QueryConstants;
 import org.junit.Test;
@@ -19,14 +20,18 @@ import static org.junit.Assert.assertTrue;
 
 public class TestTypeAttributor {
 
-    private static final Map<String, Class<?>> VARIABLES = Map.of("X", int.class, "S", String.class);
+    private static final Map<String, Class<?>> VARIABLES =
+            Map.of("X", int.class, "S", String.class, "B", Integer.class);
+    private static final List<Package> PACKAGES = List.of(Math.class.getPackage());
+    private static final List<Class<?>> STATICS = List.of(QueryConstants.class, QueryLanguageFunctionUtils.class);
 
     // Each expression node in `expression`, in source order, as text:type, text:FAIL, or text:- when untyped.
     private static String types(final String expression) {
         final Expression parsed = JavaExpressionParser.parseExpression(expression);
-        new NameResolver(List.of(Math.class.getPackage()), List.of(), List.of(QueryConstants.class), VARIABLES)
-                .resolve(parsed);
-        new TypeAttributor().attribute(parsed);
+        new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES).resolve(parsed);
+        new TypeAttributor(new ClassLookup(PACKAGES, List.of(), STATICS),
+                new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
+                })).attribute(parsed);
         return parsed.findAll(Expression.class).stream().map(TestTypeAttributor::describe)
                 .collect(Collectors.joining(" "));
     }
@@ -98,6 +103,39 @@ public class TestTypeAttributor {
         check(mismatches, "(X)", "(X):int X:int");
         check(mismatches, "((1.5f))", "((1.5f)):float (1.5f):float 1.5f:float");
         check(mismatches, "(nope)", "(nope):- nope:FAIL");
+        assertNone(mismatches);
+    }
+
+    // A cast has its target type, or fails where the parser rejects it: a JLS cast check, an unknown class, or no cast
+    // function for the operand.
+    @Test
+    public void casts() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "(int) X", "(int) X:int X:int");
+        check(mismatches, "(long) X", "(long) X:long X:int");
+        check(mismatches, "(int) 1.5", "(int) 1.5:int 1.5:double");
+        check(mismatches, "(double) 'a'", "(double) 'a':double 'a':char");
+        check(mismatches, "(boolean) true", "(boolean) true:boolean true:boolean");
+        check(mismatches, "(Integer) X", "(Integer) X:Integer X:int");
+        check(mismatches, "(Object) X", "(Object) X:Object X:int");
+        check(mismatches, "(int) S", "(int) S:int S:String");
+        check(mismatches, "(String) null", "(String) null:String null:null");
+        check(mismatches, "(int) null", "(int) null:int null:null");
+        check(mismatches, "(java.util.List) S", "(java.util.List) S:List S:String");
+        check(mismatches, "(long) B", "(long) B:long B:Integer");
+        check(mismatches, "(int) B", "(int) B:int B:Integer");
+        check(mismatches, "(int[]) null", "(int[]) null:int[] null:null");
+        assertNone(mismatches);
+    }
+
+    @Test
+    public void rejectedCasts() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "(Long) X", "(Long) X:FAIL X:int");
+        check(mismatches, "(boolean) X", "(boolean) X:FAIL X:int");
+        check(mismatches, "(short) B", "(short) B:FAIL B:Integer");
+        check(mismatches, "(char) B", "(char) B:FAIL B:Integer");
+        check(mismatches, "(Nope) X", "(Nope) X:FAIL X:int");
         assertNone(mismatches);
     }
 
