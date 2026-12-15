@@ -16,9 +16,8 @@ import java.util.stream.LongStream;
 import static org.junit.Assert.assertEquals;
 
 /**
- * Pins {@code i} past {@code Integer.MAX_VALUE}: a formula throws {@code SizeException} from the first such row, while
- * a filter wraps the position to a negative {@code int} (javac). The new backend throws in filters too. {@code ii} is
- * correct everywhere.
+ * Pins {@code i} past {@code Integer.MAX_VALUE}: a formula throws {@code SizeException} from the first such row, and a
+ * filter throws too. {@code ii} is correct everywhere.
  */
 public class FormulaRowPositionOverflowTest extends FormulaBackendTestBase {
 
@@ -50,13 +49,9 @@ public class FormulaRowPositionOverflowTest extends FormulaBackendTestBase {
     }
 
     @Test
-    public void filterIPastMax() {
-        if (backend == Backend.HANDLES) {
-            assertCause("where i < 0", failure(() -> whereKeys("i < 0")), SizeException.class,
-                    "i usage cannot proceed without losing precision");
-        } else {
-            assertEquals(PAST_MAX, whereKeys("i < 0"));
-        }
+    public void filterIThrowsPastMax() {
+        assertCause("where i < 0", failure(() -> whereKeys("i < 0")), SizeException.class,
+                "i usage cannot proceed without losing precision");
     }
 
     @Test
