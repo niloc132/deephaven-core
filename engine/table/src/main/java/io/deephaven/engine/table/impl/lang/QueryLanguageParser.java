@@ -84,6 +84,7 @@ import com.github.javaparser.ast.visitor.GenericVisitor;
 import com.github.javaparser.ast.visitor.GenericVisitorWithDefaults;
 import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
+import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
@@ -215,7 +216,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    private final Map<String, Class<?>> staticImportLookupCache = new HashMap<>();
+    private final ClassLookup classLookup;
 
     // We need some class to represent null. We know for certain that this one won't be used...
     public static final Class<?> NULL_CLASS = QueryLanguageParser.class;
@@ -372,6 +373,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables);
         this.overloadResolver = new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
                 variablesUsed::add);
+        this.classLookup = new ClassLookup(this.packageImports, this.classImports, this.staticImports);
         this.typeRecorder = VERIFY_AST_CHANGES ? new TypeRecorder() : this;
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
@@ -665,69 +667,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         return int.class;
     }
 
-    /**
-     * Search for a class with the given {@code name}. This can be a fully-qualified name, or the simple name of an
-     * imported class.
-     *
-     * @param name The name of the class to search for
-     * @return The class, if it exists; otherwise, {@code null}.
-     */
     private Class<?> findClass(String name) {
-        ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
-        if (name.contains(".")) { // Fully-qualified class name
-            try {
-                return contextClassLoader.loadClass(name);
-            } catch (ClassNotFoundException ignored) {
-            }
-        } else { // Simple name
-
-            // check whether 'name' is an imported class:
-            for (Class<?> classImport : classImports) {
-                if (name.equals(classImport.getSimpleName())) {
-                    return classImport;
-                }
-            }
-
-            // check whether 'name' is a static member of a static-imported class:
-            final Class<?> potentialStaticImportedClass = lookupStaticImport(name);
-            if (potentialStaticImportedClass != null) {
-                if (!name.equals(potentialStaticImportedClass.getSimpleName())) {
-                    // Make sure we actually got back a class matching 'name', not some other static
-                    // member that happens to be imported and match 'name'.
-                    final Class<?> declaringClass = potentialStaticImportedClass.getDeclaringClass();
-                    final String declaringClassName = declaringClass == null ? "null" : declaringClass.getName();
-                    throw new ParserResolutionFailure(
-                            "Expected class named \"" + name + "\" but found " + potentialStaticImportedClass.getName()
-                                    + " instead. Declaring class: " + declaringClassName);
-                }
-                return potentialStaticImportedClass;
-            }
-
-            // check whether 'name' is the name of a class in an imported package:
-            for (Package packageImport : packageImports) {
-                try {
-                    return contextClassLoader.loadClass(packageImport.getName() + '.' + name);
-                } catch (ClassNotFoundException ignored) {
-                }
-            }
-        }
-
-        return null;
+        return classLookup.findClass(name);
     }
 
-    /**
-     * Search for a nested class of a given name declared within a specified enclosing class
-     *
-     * @param enclosingClass The class to search within
-     * @param nestedClassName The simple name of the nested class to search for
-     * @return The nested class, if it exists; otherwise, {@code null}}
-     */
     private Class<?> findNestedClass(Class<?> enclosingClass, String nestedClassName) {
-        Map<String, Class<?>> m = Stream
-                .of(enclosingClass.getDeclaredClasses())
-                .filter((cls) -> nestedClassName.equals(cls.getSimpleName()))
-                .collect(Collectors.toMap(Class::getSimpleName, Function.identity()));
-        return m.get(nestedClassName);
+        return classLookup.findNestedClass(enclosingClass, nestedClassName);
     }
 
     /**
@@ -1043,33 +988,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             default:
                 return binding.type();
         }
-    }
-
-    /**
-     * Check whether {@code name} is in scope from a static import. Results are cached.
-     *
-     * @param name The name to look up.
-     * @return The type of {@code name}, if {@code name} is imported by a static import.
-     */
-    @Nullable
-    private Class<?> lookupStaticImport(@NotNull final String name) {
-        if (staticImportLookupCache.isEmpty()) {
-            // Preload the cache on our first hit - our defaults ensure it can never be empty unless not loaded yet.
-            // For any given name, if we have already seen that name, don't add another item to the cache.
-            for (final Class<?> staticImport : staticImports) {
-                for (final Field field : staticImport.getFields()) {
-                    if (Modifier.isStatic(field.getModifiers())) {
-                        staticImportLookupCache.putIfAbsent(field.getName(), field.getType());
-                    }
-                }
-                for (final Class<?> nestedClass : staticImport.getDeclaredClasses()) {
-                    if (Modifier.isStatic(nestedClass.getModifiers())) {
-                        staticImportLookupCache.putIfAbsent(nestedClass.getSimpleName(), nestedClass);
-                    }
-                }
-            }
-        }
-        return staticImportLookupCache.get(name);
     }
 
     @Override
