@@ -81,11 +81,13 @@ import com.github.javaparser.ast.type.VoidType;
 import com.github.javaparser.ast.type.WildcardType;
 import com.github.javaparser.ast.visitor.GenericVisitorAdapter;
 import com.github.javaparser.ast.visitor.GenericVisitor;
+import com.github.javaparser.ast.visitor.GenericVisitorWithDefaults;
 import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
+import io.deephaven.engine.table.impl.lang.pass.TypeAttributor;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
 import io.deephaven.configuration.Configuration;
@@ -158,6 +160,60 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     private final NameResolver nameResolver;
 
     private final OverloadResolver overloadResolver;
+
+    // The visitor every internal visit goes through: this parser, or under verifyAstChanges a TypeRecorder.
+    private final GenericVisitor<Class<?>, VisitArgs> typeRecorder;
+
+    /** The type the parser's visit returned for a node, recorded under verifyAstChanges. */
+    private static final DataKey<Class<?>> VISITED_TYPE = new DataKey<>() {};
+
+    /** Nodes two visits typed differently, under verifyAstChanges. */
+    private final List<String> inconsistentlyTyped = new ArrayList<>();
+
+    // Records each visit's result on the node it visited, for checkTypes.
+    private final class TypeRecorder extends GenericVisitorWithDefaults<Class<?>, VisitArgs> {
+        @Override
+        public Class<?> defaultAction(final Node n, final VisitArgs args) {
+            final Class<?> type = n.accept(QueryLanguageParser.this, args);
+            if (type != null) {
+                if (n.containsData(VISITED_TYPE) && n.getData(VISITED_TYPE) != type) {
+                    inconsistentlyTyped.add(n + ": visited as " + n.getData(VISITED_TYPE).getName() + " and "
+                            + type.getName());
+                }
+                n.setData(VISITED_TYPE, type);
+            }
+            return type;
+        }
+
+        @Override
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        public Class<?> defaultAction(final NodeList n, final VisitArgs args) {
+            return (Class<?>) n.accept(QueryLanguageParser.this, args);
+        }
+    }
+
+    // Compares TypeAttributor's types with the visit's on the nodes the user wrote; reports every difference at once.
+    private void checkTypes(final List<Node> userNodes) {
+        final List<String> differences = new ArrayList<>(inconsistentlyTyped);
+        for (final Node n : userNodes) {
+            if (!n.containsData(VISITED_TYPE)) {
+                continue;
+            }
+            final Class<?> visited = n.getData(VISITED_TYPE);
+            if (n.containsData(TypeAttributor.TYPE)) {
+                final Class<?> attributed = n.getData(TypeAttributor.TYPE);
+                if (attributed != visited) {
+                    differences.add(n + ": parser " + visited.getName() + ", attributor " + attributed.getName());
+                }
+            } else if (n.containsData(TypeAttributor.FAILURE)) {
+                differences.add(n + ": parser " + visited.getName() + ", attributor failed: "
+                        + n.getData(TypeAttributor.FAILURE));
+            }
+        }
+        if (!differences.isEmpty()) {
+            throw new ParserVerificationFailure("Type attributor differs:\n    " + String.join("\n    ", differences));
+        }
+    }
 
     private final Map<String, Class<?>> staticImportLookupCache = new HashMap<>();
 
@@ -316,6 +372,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables);
         this.overloadResolver = new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
                 variablesUsed::add);
+        this.typeRecorder = VERIFY_AST_CHANGES ? new TypeRecorder() : this;
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
@@ -340,10 +397,23 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             bindCreatedNames(expr);
 
-            Class<?> type = expr.accept(this, VisitArgs.FULL);
+            // TypeAttributor runs in the shadow of the visit until it covers the language: types for checkTypes
+            final List<Node> userNodes;
+            if (VERIFY_AST_CHANGES) {
+                new TypeAttributor().attribute(expr);
+                userNodes = expr.findAll(Node.class);
+            } else {
+                userNodes = null;
+            }
+
+            Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
 
             if (type == null) {
                 throw new IllegalStateException("Parser returned null type!");
+            }
+
+            if (VERIFY_AST_CHANGES) {
+                checkTypes(userNodes);
             }
 
             if (type == NULL_CLASS) {
@@ -561,7 +631,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     private Class<?>[] visitArguments(Expression[] arguments, VisitArgs args) {
         ArrayList<Class<?>> types = new ArrayList<>();
         for (final Expression argument : arguments) {
-            types.add(argument.accept(this, args.cloneWithCastingContext(null)));
+            types.add(argument.accept(typeRecorder, args.cloneWithCastingContext(null)));
         }
         return types.toArray(new Class[0]);
     }
@@ -730,7 +800,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private Class<?> getTypeWithCaching(Node n) {
         if (!cachedTypes.containsKey(n)) {
-            Class<?> r = n.accept(this, VisitArgs.TYPE_ONLY);
+            Class<?> r = n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
             cachedTypes.putIfAbsent(n, r);
         }
         return cachedTypes.get(n);
@@ -1046,11 +1116,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new IllegalStateException("Invalid expression: indexing into literal value");
         }
 
-        Class<?> type = n.getName().accept(this, VisitArgs.TYPE_ONLY);
+        Class<?> type = n.getName().accept(typeRecorder, VisitArgs.TYPE_ONLY);
 
         if (type.isArray()) {
-            n.getName().accept(this, args);
-            n.getIndex().accept(this, args);
+            n.getName().accept(typeRecorder, args);
+            n.getIndex().accept(typeRecorder, args);
 
             return type.getComponentType();
         } else {
@@ -1058,7 +1128,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr newExpr = new MethodCallExpr(n.getName(), "get", NodeList.nodeList(n.getIndex()));
             replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(this, args);
+            return newExpr.accept(typeRecorder, args);
         }
     }
 
@@ -1077,8 +1147,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if ((lhType == String.class || rhType == String.class) && op == BinaryExpr.Operator.PLUS) {
 
-            leftExpr.accept(this, args);
-            rightExpr.accept(this, args);
+            leftExpr.accept(typeRecorder, args);
+            rightExpr.accept(typeRecorder, args);
 
             return String.class;
         }
@@ -1093,8 +1163,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         || op == BinaryExpr.Operator.XOR);
         if (op == BinaryExpr.Operator.OR || op == BinaryExpr.Operator.AND || isPrimitiveBooleanOperation) {
 
-            leftExpr.accept(this, args);
-            rightExpr.accept(this, args);
+            leftExpr.accept(typeRecorder, args);
+            rightExpr.accept(typeRecorder, args);
 
             return boolean.class;
         }
@@ -1108,7 +1178,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
             newExpr.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
             replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(this, args);
+            return newExpr.accept(typeRecorder, args);
         }
 
         if (op == BinaryExpr.Operator.EQUALS) {
@@ -1117,7 +1187,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", rightExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(this, args);
+                    return isNullExpr.accept(typeRecorder, args);
                 }
                 return boolean.class;
             }
@@ -1125,7 +1195,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 if (args.isFullVisit()) {
                     final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", leftExpr);
                     replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(this, args);
+                    return isNullExpr.accept(typeRecorder, args);
                 }
                 return boolean.class;
             }
@@ -1139,7 +1209,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final MethodCallExpr binaryOpOverloadMethod = new MethodCallExpr(methodName, n.getLeft(), n.getRight());
             replaceChildExpression(origParent, n, binaryOpOverloadMethod); // Replace the BinaryExpr with a method call,
                                                                            // e.g. `x==y` --> `eq(x, y)`
-            return binaryOpOverloadMethod.accept(this, args);
+            return binaryOpOverloadMethod.accept(typeRecorder, args);
         }
 
         return overloadResolver.resolveMethod(null, methodName, new Class[] {lhType, rhType},
@@ -1167,7 +1237,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if (boolean.class.equals(ret)) {
             // primitive booleans don't need a 'not()' method; they can't be null anyway
-            final Class<?> retForCheck = n.getExpression().accept(this, args);
+            final Class<?> retForCheck = n.getExpression().accept(typeRecorder, args);
             Assert.equals(retForCheck, "retForCheck", ret, "ret");
 
             if (isNonequalOpOverload && args.isFullVisit()) {
@@ -1195,18 +1265,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // Descend into the new method call expression. This should not make further changes,
         // since the original expression was visited by getTypeWithCaching at the beginning of this method.
-        return unaryOpOverloadMethod.accept(this, args);
+        return unaryOpOverloadMethod.accept(typeRecorder, args);
     }
 
     @Override
     public Class<?> visit(CastExpr n, VisitArgs args) {
         // resolve the target type:
-        final Class<?> ret = n.getType().accept(this, VisitArgs.TYPE_ONLY);
+        final Class<?> ret = n.getType().accept(typeRecorder, VisitArgs.TYPE_ONLY);
         final String targetTypeSimpleName = ret.getSimpleName();
         final Expression origExprToCast = n.getExpression();
 
         // retrieve the expression's type
-        final Class<?> exprType = origExprToCast.accept(this, VisitArgs.TYPE_ONLY);
+        final Class<?> exprType = origExprToCast.accept(typeRecorder, VisitArgs.TYPE_ONLY);
 
         final boolean fromPrimitive = exprType.isPrimitive();
         final boolean fromBoxedType = TypeUtils.isBoxedType(exprType);
@@ -1308,7 +1378,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 n.setExpression(unboxingCastExpr);
                 origExprToCast.setParentNode(unboxingCastExpr);
 
-                Class<?> unboxingMethodCallReturnType = unboxingCastExpr.accept(this, VisitArgs.TYPE_ONLY);
+                Class<?> unboxingMethodCallReturnType = unboxingCastExpr.accept(typeRecorder, VisitArgs.TYPE_ONLY);
                 Assert.equals(unboxingMethodCallReturnType, "unboxingMethodCallReturnType", unboxedExprType,
                         "unboxedExprType"); // verify type is as expected
             }
@@ -1339,7 +1409,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
             }
             replaceChildExpression(origParent, n, primitiveCastExpr);
-            Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(this, args);
+            Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(typeRecorder, args);
             // verify type is as expected:
             Assert.equals(primitiveCastMethodCallReturnType, "primitiveCastMethodCallReturnType", ret, "ret");
             return primitiveCastMethodCallReturnType;
@@ -1370,7 +1440,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
 
         if (args.isFullVisit()) {
-            n.getExpression().accept(this, args);
+            n.getExpression().accept(typeRecorder, args);
         }
 
         return ret;
@@ -1503,7 +1573,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // If not, 'className' should be a nested class of the scope type.
         if (scope != null) {
-            Class<?> scopeClass = scope.accept(this, args);
+            Class<?> scopeClass = scope.accept(typeRecorder, args);
             if (scopeClass != null) {
                 ret = findNestedClass(scopeClass, className);
                 if (ret != null) {
@@ -1518,7 +1588,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ArrayType n, VisitArgs args) {
-        Class<?> ret = n.getElementType().accept(this, args);
+        Class<?> ret = n.getElementType().accept(typeRecorder, args);
         for (int i = 0; i < n.getArrayLevel(); i++) {
             ret = Array.newInstance(ret, 0).getClass();
         }
@@ -1535,11 +1605,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             n.setThenExpr(
                     bindCreatedNames(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
                             .getSimpleName().toUpperCase())));
-            classA = n.getThenExpr().accept(this, VisitArgs.TYPE_ONLY);
+            classA = n.getThenExpr().accept(typeRecorder, VisitArgs.TYPE_ONLY);
         } else if (classB == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classA) != null) {
             n.setElseExpr(bindCreatedNames(
                     new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase())));
-            classB = n.getElseExpr().accept(this, VisitArgs.TYPE_ONLY);
+            classB = n.getElseExpr().accept(typeRecorder, VisitArgs.TYPE_ONLY);
         }
 
         if (classA == boolean.class && classB == Boolean.class) {
@@ -1561,11 +1631,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
 
         if (args.isFullVisit()) {
-            n.getCondition().accept(this, args);
+            n.getCondition().accept(typeRecorder, args);
         }
 
-        classA = n.getThenExpr().accept(this, args);
-        classB = n.getElseExpr().accept(this, args);
+        classA = n.getThenExpr().accept(typeRecorder, args);
+        classB = n.getElseExpr().accept(typeRecorder, args);
 
         boolean isAssignableFromA = dhqlIsAssignableFrom(classA, classB);
         boolean isAssignableFromB = dhqlIsAssignableFrom(classB, classA);
@@ -1584,7 +1654,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(EnclosedExpr n, VisitArgs args) {
-        return n.getInner().accept(this, args);
+        return n.getInner().accept(typeRecorder, args);
     }
 
     @Override
@@ -1618,7 +1688,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 // The incoming VisitArgs might have a "casting context", meaning that it wants us to cast to
                 // the proper type at the end. But we have a scope, and that scope needs to be evaluated in
                 // a non-casting context. So we provide that here.
-                scopeType = scopeExpr.accept(this, args.cloneWithCastingContext(null));
+                scopeType = scopeExpr.accept(typeRecorder, args.cloneWithCastingContext(null));
             } catch (RuntimeException e) {
                 throw new ParserResolutionFailure("Cannot resolve scope." +
                         "\n    Expression : " + exprString +
@@ -1725,7 +1795,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
             LongLiteralExpr newExpr = new LongLiteralExpr(origValue + 'L');
             replaceChildExpression(n.getParentNode().orElseThrow(), n, newExpr);
-            return newExpr.accept(this, args);
+            return newExpr.accept(typeRecorder, args);
         }
 
         return int.class;
@@ -1772,7 +1842,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * @throws UnsupportedOperationException if the literal has a leading zero, which Java reads as octal
      * @throws NumberFormatException if the literal is malformed
      */
-    private static int integerLiteralRadix(final String literal) {
+    public static int integerLiteralRadix(final String literal) {
         final int radix;
         final String digits;
         final Pattern digitsPattern;
@@ -1864,7 +1934,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
 
         // the scope gets a full visit even when the call does not
-        final Class<?> scopeType = n.getScope().map(sc -> sc.accept(this, VisitArgs.FULL)).orElse(null);
+        final Class<?> scopeType = n.getScope().map(sc -> sc.accept(typeRecorder, VisitArgs.FULL)).orElse(null);
 
         final Expression[] argExpressions = getExpressionsArray(n.getArguments());
 
@@ -1936,7 +2006,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
                             callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).setCasted(true);
                             try {
-                                return castExpr.accept(this, args);
+                                return castExpr.accept(typeRecorder, args);
                             } catch (Exception e) {
                                 // exceptions could be thrown by {@link #tryVectorizePythonCallable}
                                 replaceChildExpression(
@@ -1945,7 +2015,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                                         callMethodCall);
                                 callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)
                                         .setCasted(false);
-                                return callMethodCall.accept(this, args);
+                                return callMethodCall.accept(typeRecorder, args);
                             }
                         }
                     }
@@ -1955,7 +2025,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         n,
                         callMethodCall);
 
-                return callMethodCall.accept(this, args);
+                return callMethodCall.accept(typeRecorder, args);
             } else {
                 /*
                  * @formatter:off
@@ -2004,7 +2074,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                             callMethodCall);
 
                     // Determine return type by visiting the new method call
-                    return callMethodCall.accept(this, args);
+                    return callMethodCall.accept(typeRecorder, args);
                 }
             }
         } else { // Groovy or Java method call (or explicit python call)
@@ -2347,7 +2417,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ExpressionStmt n, VisitArgs args) {
-        return n.getExpression().accept(this, args);
+        return n.getExpression().accept(typeRecorder, args);
     }
 
     @Override
@@ -2359,7 +2429,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new UnsupportedOperationException(
                     "Creating an inner class instance from an outer instance is not supported: " + n);
         }
-        final Class<?> ret = n.getType().accept(this, args);
+        final Class<?> ret = n.getType().accept(typeRecorder, args);
 
         Expression[] expressions = getExpressionsArray(n.getArguments());
 
@@ -2386,21 +2456,21 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ArrayCreationExpr n, VisitArgs args) {
-        Class<?> ret = n.getElementType().accept(this, args);
+        Class<?> ret = n.getElementType().accept(typeRecorder, args);
 
         for (ArrayCreationLevel dim : n.getLevels()) {
-            dim.accept(this, args);
+            dim.accept(typeRecorder, args);
             ret = Array.newInstance(ret, 0).getClass();
         }
 
-        n.getInitializer().ifPresent(init -> init.accept(this, args));
+        n.getInitializer().ifPresent(init -> init.accept(typeRecorder, args));
         return ret;
     }
 
     @Override
     public Class<?> visit(ArrayInitializerExpr n, VisitArgs args) {
         for (final Expression value : n.getValues()) {
-            value.accept(this, args);
+            value.accept(typeRecorder, args);
         }
 
         // return null; the type is determined from the parent ArrayCreationExpr
@@ -2409,7 +2479,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ClassExpr n, VisitArgs args) {
-        Class<?> type = n.getType().accept(this, args);
+        Class<?> type = n.getType().accept(typeRecorder, args);
         // noinspection ClassGetClass
         return type.getClass();
     }
@@ -2419,7 +2489,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(TypeExpr n, VisitArgs args) {
         throw new UnsupportedOperationException("TypeExpr Operation not supported");
-        // return n.getType().accept(this, args);
+        // return n.getType().accept(typeRecorder,args);
     }
 
     @Override
@@ -2427,7 +2497,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         throw new UnsupportedOperationException("MethodReferenceExpr Operation not supported");
 
         // Expression scope = n.getScope();
-        // Class scopeType = scope.accept(this, args);
+        // Class scopeType = scope.accept(typeRecorder,args);
         //
         // String methodName = n.getIdentifier();
         //
