@@ -129,9 +129,9 @@ public class FormulaOverloadAgreementTest extends FormulaBackendTestBase {
         assertAgree("Ov.fd(bd)", double.class, 401.0);
     }
 
-    // The parser unboxes a boxed argument for a primitive overload and javac then binds that overload. Javac alone
-    // would pick the Object overload for lo(bi), pi(bi) and fo(bf). Probably deliberate, since scope values arrive
-    // boxed from Python and Groovy; every backend keeps it.
+    // A boxed query-scope variable is read as its primitive, so lo(bi), pi(bi) and fo(bf) bind the primitive overload
+    // where javac on the boxed value would pick the Object one. Scope values arrive boxed from Python and Groovy;
+    // every backend keeps this.
     @Test
     public void boxedArgumentPrefersPrimitiveOverObject() {
         assertAgree("Ov.lo(bi)", long.class, 201L);
@@ -162,17 +162,11 @@ public class FormulaOverloadAgreementTest extends FormulaBackendTestBase {
         }
     }
 
-    // Javac binds li(Integer) for an Integer argument. Today the formula does, but the filter runs li(long).
+    // An Integer query-scope variable is read as an int, so li(bi) binds li(long) as li(X) does, in either order.
     @Test
-    public void boxedArgumentMatchesItsBox() {
+    public void boxedScopeVariableBindsAsPrimitive() {
         for (final String expr : List.of("LongFirst.li(bi)", "IntegerFirst.li(bi)")) {
-            if (backend == Backend.HANDLES) {
-                assertAgree(expr, String.class, "Integer:1");
-            } else {
-                assertEquals(expr, List.of("Integer:1"), formulaValues(source(), expr));
-                assertEquals(expr, List.of(0L),
-                        filterPositions(source(), "java.util.Objects.equals(" + expr + ", 201L)"));
-            }
+            assertAgree(expr, long.class, 201L);
         }
     }
 }
