@@ -85,7 +85,7 @@ import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
-import groovy.lang.Closure;
+import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
 import io.deephaven.configuration.Configuration;
@@ -101,16 +101,8 @@ import io.deephaven.time.TimeLiteralReplacedExpression;
 import io.deephaven.util.annotations.InternalUseOnly;
 import io.deephaven.util.annotations.TestUseOnly;
 import io.deephaven.util.type.TypeUtils;
-import io.deephaven.vector.ByteVector;
-import io.deephaven.vector.CharVector;
-import io.deephaven.vector.DoubleVector;
-import io.deephaven.vector.FloatVector;
-import io.deephaven.vector.IntVector;
-import io.deephaven.vector.LongVector;
 import io.deephaven.vector.ObjectVector;
-import io.deephaven.vector.ShortVector;
 import io.deephaven.vector.Vector;
-import org.apache.commons.lang3.ClassUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -121,12 +113,9 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
-import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
-import java.lang.reflect.TypeVariable;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Function;
@@ -148,7 +137,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             Configuration.getInstance().getBooleanWithDefault("QueryLanguageParser.verifyAstChanges", false);
 
     private static final Logger log = LoggerFactory.getLogger(QueryLanguageParser.class);
-    private static final String GET_ATTRIBUTE_METHOD_NAME = "getAttribute";
+    public static final String GET_ATTRIBUTE_METHOD_NAME = "getAttribute";
     private final Collection<Package> packageImports;
     private final Collection<Class<?>> classImports;
     private final Collection<Class<?>> staticImports;
@@ -168,6 +157,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // Binds names, both those the user wrote and those the parser creates.
     private final NameResolver nameResolver;
 
+    private final OverloadResolver overloadResolver;
+
     private final Map<String, Class<?>> staticImportLookupCache = new HashMap<>();
 
     // We need some class to represent null. We know for certain that this one won't be used...
@@ -180,15 +171,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private final HashMap<Node, Class<?>> cachedTypes = new HashMap<>();
     private final boolean unboxArguments;
-    private static final Method PY_CALLABLE_WRAPPER_CALL_METHOD;
-
-    static {
-        try {
-            PY_CALLABLE_WRAPPER_CALL_METHOD = PyCallableWrapper.class.getMethod("call", Object[].class);
-        } catch (NoSuchMethodException e) {
-            throw new RuntimeException("Could not locate PyCallableWrapper.call() method", e);
-        }
-    }
 
 
     @NotNull
@@ -332,6 +314,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
         this.nameResolver =
                 new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables);
+        this.overloadResolver = new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
+                variablesUsed::add);
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
@@ -676,477 +660,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         return m.get(nestedClassName);
     }
 
-    private Method getMethod(final Class<?> scope, final String methodName, final Class<?>[] paramTypes,
-            final Class<?>[][] typeArguments) {
-        final ArrayList<Method> acceptableMethods = new ArrayList<>();
-
-        if (scope == null) {
-            for (final Class<?> classImport : staticImports) {
-                for (Method method : classImport.getDeclaredMethods()) {
-                    if (Modifier.isStatic(method.getModifiers())) {
-                        possiblyAddExecutable(acceptableMethods, method, methodName, paramTypes, typeArguments);
-                    }
-                }
-            }
-            // for Python function/Groovy closure call syntax without the explicit 'call' keyword, check if it is
-            // defined in Query scope
-            if (acceptableMethods.isEmpty()) {
-                // if the method name corresponds to an object in the query scope, and the type of that object
-                // is something that could be potentially implicitly call()ed (e.g. PyCallableWrapper/Closure),
-                // then try to add its call() method to the acceptableMethods list.
-                final Class<?> methodClass = variables.get(methodName);
-                if (methodClass != null && isPotentialImplicitCall(methodName, methodClass)) {
-                    for (Method method : methodClass.getMethods()) {
-                        possiblyAddExecutable(acceptableMethods, method, "call", paramTypes, typeArguments);
-                    }
-                }
-                if (!acceptableMethods.isEmpty()) {
-                    variablesUsed.add(methodName);
-                }
-            }
-        } else {
-            // Add the actual methods for the object (including PyObject's methods)
-            for (final Method method : scope.getMethods()) {
-                possiblyAddExecutable(acceptableMethods, method, methodName, paramTypes, typeArguments);
-            }
-
-            if (acceptableMethods.isEmpty()
-                    && (scope.equals(org.jpy.PyObject.class) || PyCallableWrapper.class.isAssignableFrom(scope))) {
-                // This is a Python method call; just assume it exists and wrap in a PyCallableWrapper
-                possiblyAddExecutable(acceptableMethods, PY_CALLABLE_WRAPPER_CALL_METHOD, "call", paramTypes,
-                        typeArguments);
-            } else {
-                // If 'scope' is an interface, we must explicitly consider the methods in Object
-                if (scope.isInterface()) {
-                    for (final Method method : Object.class.getMethods()) {
-                        possiblyAddExecutable(acceptableMethods, method, methodName, paramTypes, typeArguments);
-                    }
-                }
-            }
-        }
-
-        if (acceptableMethods.isEmpty()) {
-            throw new ParserResolutionFailure("Cannot find method " + methodName + '(' + paramsTypesToString(paramTypes)
-                    + ')' + (scope != null ? " in " + scope : ""));
-        }
-
-        Method bestMethod = null;
-        for (final Method method : acceptableMethods) {
-            if (bestMethod == null || isMoreSpecificMethod(bestMethod, method, paramTypes)) {
-                bestMethod = method;
-            }
-        }
-
-        return bestMethod;
-    }
-
-    private static boolean isPotentialImplicitCall(final String methodName, final Class<?> methodClass) {
-        final boolean isPotentialPythonImplicitCall =
-                PyCallableWrapper.class.isAssignableFrom(methodClass) && !GET_ATTRIBUTE_METHOD_NAME.equals(methodName);
-        final boolean isPotentialGroovyImplicitCall = methodClass == Closure.class && !"call".equals(methodName);
-        return isPotentialPythonImplicitCall || isPotentialGroovyImplicitCall;
-    }
-
-    private Class<?> getMethodReturnType(Class<?> scope, String methodName, Class<?>[] paramTypes,
-            Class<?>[][] typeArguments) {
-        return getMethod(scope, methodName, paramTypes, typeArguments).getReturnType();
-    }
-
-    /**
-     * Creates an array type from {@code type}, if necessary.
-     * 
-     * @param type The initial type.
-     * @param arrayDimensions The number of array dimensions to add.
-     * @return Either an array type for {@code type} (if {@code arrayDimensions != 0}), or {@code type} itself.
-     */
-    private static Class<?> createArrayType(Class<?> type, int arrayDimensions) {
-        for (; arrayDimensions > 0; arrayDimensions--) {
-            type = Array.newInstance(type, 0).getClass();
-        }
-        return type;
-    }
-
-    private Class<?> calculateMethodReturnTypeUsingGenerics(
-            final Class<?> scope,
-            final Expression scopeExpr,
-            final Method method,
-            final Class<?>[] argumentTypes,
-            final Class<?>[][] typeArgumentsForMethodArguments) {
-        final Type methodReturnTypePossibleArray = method.getGenericReturnType();
-
-        // Compute the base method return type (after stripping off array dimensions)
-        final int arrayDimensions;
-        Type methodReturnType = methodReturnTypePossibleArray;
-        {
-            int arrayDimensionsTmp = 0;
-            while (methodReturnType instanceof GenericArrayType) {
-                methodReturnType = ((GenericArrayType) methodReturnType).getGenericComponentType();
-                arrayDimensionsTmp++;
-            }
-            arrayDimensions = arrayDimensionsTmp;
-        }
-
-        if (!(methodReturnType instanceof TypeVariable)) {
-            return method.getReturnType();
-        }
-
-        final TypeVariable<?> genericReturnType = (TypeVariable<?>) methodReturnType;
-
-        // if the method is being invoked on a variable (i.e. NameExpr) of a parameterized type, and we have
-        // type arguments for that variable, then check whether the return type is one of the scope's type parameters.
-        if (scopeExpr instanceof NameExpr) {
-            Class<?>[] typeArguments = variableTypeArguments.get(((NameExpr) scopeExpr).getNameAsString());
-            if (typeArguments != null) {
-                final TypeVariable<? extends Class<?>>[] scopeTypeParameters = scope.getTypeParameters();
-                for (int i = 0; i < scopeTypeParameters.length; i++) {
-                    if (scopeTypeParameters[i].equals(genericReturnType)) {
-                        final Class<?> typeArgument = typeArguments[i];
-                        // use the type from the type arg if available; otherwise return first generic bound
-                        if (typeArgument != null) {
-                            return createArrayType(typeArgument, arrayDimensions);
-                        }
-                        final Type[] typeParamBounds = scopeTypeParameters[i].getBounds();
-                        Assert.neqNull(typeParamBounds, "typeParamBounds");
-                        Assert.gtZero(typeParamBounds.length, "typeParamBounds.length");
-                        final Type genericTypeBound = typeParamBounds[0];
-                        if (!(genericTypeBound instanceof Class<?>)) {
-                            throw new IllegalStateException("Unexpected type: " + genericTypeBound);
-                        }
-
-                        return createArrayType((Class<?>) genericTypeBound, arrayDimensions);
-                    }
-                }
-            }
-        }
-
-
-        // check for the generic type in a param
-
-        final Type[] genericParameterTypes = method.getGenericParameterTypes();
-
-        for (int i = 0; i < genericParameterTypes.length; i++) {
-            Type genericParamType = genericParameterTypes[i];
-            Class<?> argType = argumentTypes[i];
-
-            while (genericParamType instanceof GenericArrayType) {
-                genericParamType = ((GenericArrayType) genericParamType).getGenericComponentType();
-            }
-
-            while (argType.isArray()) {
-                argType = argType.getComponentType();
-            }
-
-            // Check whether the return type can be captured from a method argument.
-            // e.g. calling `T someMethod(T myArg)` with `someMethod("my string")` should return String.class.
-            if (genericReturnType.equals(genericParamType)) {
-                return createArrayType(argType, arrayDimensions);
-            }
-
-            // Check whether the return type can be inferred from a type argument of a method argument.
-            // e.g. calling `<T> T getSomeItem(Set<T> arg)` with `getSomeItem(Collections.singleton("my string"))`
-            // should return String.class.
-            if ((genericParamType instanceof ParameterizedType) && (typeArgumentsForMethodArguments[i] != null)) {
-                Type[] methodParameterizedTypes = ((ParameterizedType) genericParamType).getActualTypeArguments();
-
-                for (int j = 0; j < methodParameterizedTypes.length; j++) {
-                    if (genericReturnType.equals(methodParameterizedTypes[j])) {
-                        Class<?> returnType = typeArgumentsForMethodArguments[i][j];
-                        return createArrayType(returnType, arrayDimensions);
-                    }
-                }
-            }
-        }
-
-        // check if inheritance fixes the generic type
-        final Class<?> fixedGenericType = extractGenericType(scope, method, genericReturnType);
-        return fixedGenericType != null ? fixedGenericType : method.getReturnType();
-    }
-
-    private Class<?> extractGenericType(final Type type, final Method method, final TypeVariable<?> genericReturnType) {
-        final Class<?> clazz;
-        if (type instanceof ParameterizedType) {
-            final ParameterizedType parameterizedType = (ParameterizedType) type;
-            final Type rawType = parameterizedType.getRawType();
-            if (!(rawType instanceof Class<?>)) {
-                return null;
-            }
-            clazz = (Class<?>) rawType;
-
-            // check if this parameterized type matches the method's declaring class, then return the fixed type
-            if (method.getDeclaringClass().equals(rawType)) {
-                final Type[] typeArguments = parameterizedType.getActualTypeArguments();
-                final TypeVariable<?>[] typeParameters = clazz.getTypeParameters();
-                for (int ii = 0; ii < typeParameters.length; ++ii) {
-                    if (typeParameters[ii].getName().equals(genericReturnType.getName())
-                            && typeArguments[ii] instanceof Class<?>) {
-                        return (Class<?>) typeArguments[ii];
-                    }
-                }
-            }
-        } else if (type instanceof Class<?>) {
-            clazz = (Class<?>) type;
-        } else {
-            return null;
-        }
-
-        // check for generic interfaces
-        for (final Type superInterfaceType : clazz.getGenericInterfaces()) {
-            final Class<?> returnType = extractGenericType(superInterfaceType, method, genericReturnType);
-            if (returnType != null) {
-                return returnType;
-            }
-        }
-
-        // check super type
-        final Type superType = clazz.getGenericSuperclass();
-        return (superType != null) ? extractGenericType(superType, method, genericReturnType) : null;
-    }
-
-    @SuppressWarnings({"ConstantConditions"})
-    private Constructor<?> getConstructor(final Class<?> scope, final Class<?>[] paramTypes,
-            final Class<?>[][] parameterizedTypes) {
-        final ArrayList<Constructor<?>> acceptableConstructors = new ArrayList<>();
-
-        for (final Constructor<?> constructor : scope.getConstructors()) {
-            possiblyAddExecutable(acceptableConstructors, constructor, scope.getName(), paramTypes, parameterizedTypes);
-        }
-
-        if (acceptableConstructors.isEmpty()) {
-            throw new ParserResolutionFailure("Cannot find constructor for " + scope.getName() + '('
-                    + paramsTypesToString(paramTypes) + ')' + (scope != null ? " in " + scope : ""));
-        }
-
-        Constructor<?> bestConstructor = null;
-
-        for (final Constructor<?> constructor : acceptableConstructors) {
-            if (bestConstructor == null || isMoreSpecificConstructor(bestConstructor, constructor, paramTypes)) {
-                bestConstructor = constructor;
-            }
-        }
-
-        return bestConstructor;
-    }
-
-    private static String paramsTypesToString(Class<?>[] paramTypes) {
-        StringBuilder buf = new StringBuilder();
-
-        for (int i = 0; i < paramTypes.length; i++) {
-            buf.append(paramTypes[i].getName());
-
-            if (i != paramTypes.length - 1) {
-                buf.append(", ");
-            }
-        }
-
-        return buf.toString();
-    }
-
-    private static <EXECUTABLE_TYPE extends Executable> void possiblyAddExecutable(
-            final List<EXECUTABLE_TYPE> accepted,
-            final EXECUTABLE_TYPE candidate,
-            final String name, final Class<?>[] paramTypes,
-            final Class<?>[][] typeArguments) {
-        if (!candidate.getName().equals(name)) {
-            return;
-        }
-
-        final Class<?>[] candidateParamTypes = candidate.getParameterTypes();
-
-        if (candidate.isVarArgs() ? candidateParamTypes.length > paramTypes.length + 1
-                : candidateParamTypes.length != paramTypes.length) {
-            return;
-        }
-
-        int lengthWithoutVarArg = candidate.isVarArgs() ? candidateParamTypes.length - 1 : candidateParamTypes.length;
-        for (int i = 0; i < lengthWithoutVarArg; i++) {
-            Class<?> paramType = paramTypes[i];
-
-            if (isTypedVector(paramType) && candidateParamTypes[i].isArray()) {
-                paramType = convertVector(paramType, typeArguments[i] == null ? null : typeArguments[i][0]);
-            }
-
-            if (!canAssignType(candidateParamTypes[i], paramType)) {
-                return;
-            }
-        }
-
-        // If the paramTypes includes 1+ varArgs check the classes match -- no need to check if there are 0 varArgs
-        if (candidate.isVarArgs() && paramTypes.length >= candidateParamTypes.length) {
-            Class<?> paramType = paramTypes[candidateParamTypes.length - 1];
-            Class<?> candidateParamType = candidateParamTypes[candidateParamTypes.length - 1];
-
-            Assert.eqTrue(candidateParamType.isArray(), "candidateParamType.isArray()");
-
-            if (isTypedVector(paramType)) {
-                paramType = convertVector(paramType, typeArguments[candidateParamTypes.length - 1] == null ? null
-                        : typeArguments[candidateParamTypes.length - 1][0]);
-            }
-
-            boolean canAssignVarArgs = candidateParamTypes.length == paramTypes.length && paramType.isArray()
-                    && canAssignType(candidateParamType, paramType);
-
-            boolean canAssignParamsToVarArgs = true;
-            final Class<?> lastClass = candidateParamType.getComponentType();
-
-            for (int i = candidateParamTypes.length - 1; i < paramTypes.length; i++) {
-                paramType = paramTypes[i];
-
-                if (isTypedVector(paramType) && lastClass.isArray()) {
-                    paramType = convertVector(paramType,
-                            typeArguments[i] == null ? null : typeArguments[i][0]);
-                }
-
-                if (!canAssignType(lastClass, paramType)) {
-                    canAssignParamsToVarArgs = false;
-                    break;
-                }
-            }
-
-            if (!canAssignVarArgs && !canAssignParamsToVarArgs) {
-                return;
-            }
-        }
-
-        accepted.add(candidate);
-    }
-
-    /**
-     * Checks whether {@code candidateParamType} is assignable from {@code paramType}.
-     *
-     * @see #dhqlIsAssignableFrom
-     */
-    private static boolean canAssignType(final Class<?> candidateParamType, final Class<?> paramType) {
-        if (dhqlIsAssignableFrom(candidateParamType, paramType)) {
-            return true;
-        }
-
-        // dhqlIsAssignableFrom goes by binary numeric promotion, which takes byte and short to int, so it rejects byte
-        // to short
-        if (paramType.isPrimitive() && candidateParamType.isPrimitive()
-                && isWideningPrimitiveConversion(paramType, candidateParamType)) {
-            return true;
-        }
-
-        final Class<?> maybePrimitive = ClassUtils.wrapperToPrimitive(paramType);
-        if (maybePrimitive != null && dhqlIsAssignableFrom(candidateParamType, maybePrimitive)) {
-            return true;
-        }
-
-        return maybePrimitive != null && candidateParamType.isPrimitive()
-                && isWideningPrimitiveConversion(maybePrimitive, candidateParamType);
-    }
-
-    private static boolean isMoreSpecificConstructor(final Constructor<?> c1, final Constructor<?> c2,
-            Class<?>[] argExprTypes) {
-        final Boolean executableResult = isMoreSpecificExecutable(c1, c2, argExprTypes);
-        if (executableResult == null) {
-            throw new IllegalStateException("Ambiguous comparison between constructors " + c1 + " and " + c2);
-        }
-        return executableResult;
-    }
-
-    /**
-     * Is m2 more specific than m1?
-     *
-     * @param m1 the current best method
-     * @param m2 the method that might be better
-     *
-     * @return true if m2 is more specific than m1
-     */
-    private static boolean isMoreSpecificMethod(final Method m1, final Method m2, Class<?>[] argExprTypes) {
-        final Boolean executableResult = isMoreSpecificExecutable(m1, m2, argExprTypes);
-        // NB: executableResult can be null in cases where an override narrows its return type
-        return executableResult == null ? dhqlIsAssignableFrom(m1.getReturnType(), m2.getReturnType())
-                : executableResult;
-    }
-
-    /**
-     * Whether binding {@code argExprTypes} to {@code paramTypes} boxes a primitive argument. For a variable arity
-     * executable, the last of {@code paramTypes} is the vararg's component type.
-     */
-    private static boolean boxesPrimitiveArgument(final Class<?>[] paramTypes, final Class<?>[] argExprTypes) {
-        for (int i = 0; i < argExprTypes.length; i++) {
-            if (argExprTypes[i].isPrimitive() && !paramTypes[Math.min(i, paramTypes.length - 1)].isPrimitive()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Check whether {@code e2} is more specific than {@code e1}.
-     *
-     * @param e1 The current best-choice executable.
-     * @param e2 A possible better-matching execuable.
-     * @param argExprTypes The argument types. (Used as a tiebreaker between primitive and boxed parameters.)
-     * @param <EXECUTABLE_TYPE> The kind of executable ({@link Method} vs {@link Constructor}).
-     * @return {@code true} if {@code e2} is more specific than {@code e1}, {@code false} if {@code e1} is more specific
-     *         than {@code e2}, and {@code null} if no determination could be made.
-     */
-    private static <EXECUTABLE_TYPE extends Executable> Boolean isMoreSpecificExecutable(
-            final EXECUTABLE_TYPE e1, final EXECUTABLE_TYPE e2, Class<?>[] argExprTypes) {
-
-        // var args (variable arity) methods always go after fixed arity methods when determining the proper overload
-        // https://docs.oracle.com/javase/specs/jls/se7/html/jls-15.html#jls-15.12.2
-        if (e1.isVarArgs() && !e2.isVarArgs()) {
-            return true;
-        }
-        if (e2.isVarArgs() && !e1.isVarArgs()) {
-            return false;
-        }
-
-        final Class<?>[] e1ParamTypes = e1.getParameterTypes();
-        final Class<?>[] e2ParamTypes = e2.getParameterTypes();
-
-        // note that at this point, e1.isVarArgs() == e2.isVarArgs()
-        final boolean bothExecutablesAreVarargs = e1.isVarArgs();
-        if (bothExecutablesAreVarargs) {
-            e1ParamTypes[e1ParamTypes.length - 1] = e1ParamTypes[e1ParamTypes.length - 1].getComponentType();
-            e2ParamTypes[e2ParamTypes.length - 1] = e2ParamTypes[e2ParamTypes.length - 1].getComponentType();
-        }
-
-        // As in Java, an executable that boxes a primitive argument goes after one that reaches it by widening
-        final boolean e1Boxes = boxesPrimitiveArgument(e1ParamTypes, argExprTypes);
-        final boolean e2Boxes = boxesPrimitiveArgument(e2ParamTypes, argExprTypes);
-        if (e1Boxes != e2Boxes) {
-            return e1Boxes;
-        }
-
-        for (int i = 0; i < e1ParamTypes.length; i++) {
-            final Class<?> e1ParamType = e1ParamTypes[i];
-            final Class<?> e2ParamType = e2ParamTypes[i];
-
-            // if the e1 param type is not a superclass of the e2 param type, then the e2 param is not more specific
-            // to the provided args. (Note that the executables passed here are only ones that match the provided
-            // arguments.)
-            // For example, let's say we have myMethod(Collection), myMethod(List), and myMethod(ArrayList), and
-            // the actual method call is myMethod(someLinkedList). Both myMethod(Collection) and myMethod(List) will
-            // match. Since Collection is assignable from List, we know that Collection is a superclass if List, and
-            // therefore is a less-specific match than List.
-            if (!canAssignType(e1ParamType, e2ParamType) && !isTypedVector(e2ParamType)) {
-                return false;
-            }
-
-            // If there are overloads for both primitive and boxed parameters, the one that matches the provided
-            // arguments should be considered more specific.
-            final Class<?> argExprType = argExprTypes[i];
-            if (argExprType.isPrimitive() && e1ParamType.isPrimitive() && !e2ParamType.isPrimitive()) {
-                return false;
-            }
-            if (TypeUtils.isBoxedType(argExprType) && TypeUtils.isBoxedType(e1ParamType)
-                    && !TypeUtils.isBoxedType(e2ParamType)) {
-                return false;
-            }
-        }
-
-        if (!Arrays.equals(e1ParamTypes, e2ParamTypes)) {
-            // this means that e2 params are more specific
-            return true;
-        }
-
-        return null;
-    }
-
     /**
      * This checks whether {@code classA} is assignable from {@code classB} <b>for operations in the query engine</b>.
      * <p>
@@ -1162,7 +675,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * @param classB The class whose assignability to {@code classA} should be checked
      * @return {@code true} if it's acceptable to cast {@code classB} to {@code classA}
      */
-    static boolean dhqlIsAssignableFrom(Class<?> classA, Class<?> classB) {
+    public static boolean dhqlIsAssignableFrom(Class<?> classA, Class<?> classB) {
         if (classA == classB) {
             return true;
         }
@@ -1196,42 +709,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         return typeArgs;
     }
-
-    /**
-     * Returns the array type corresponding to a vector.
-     *
-     * @param type The original vector type.
-     * @param typeArgument The type argument (for ObjectVectors, when applicable), otherwise {code null}
-     * @return An appropriate array type corresponding to the vector type.
-     */
-    private static Class<?> convertVector(Class<?> type, Class<?> typeArgument) {
-        if (ObjectVector.class.isAssignableFrom(type)) {
-            return Array.newInstance(typeArgument == null ? Object.class : typeArgument, 0).getClass();
-        }
-        if (IntVector.class.isAssignableFrom(type)) {
-            return int[].class;
-        }
-        if (DoubleVector.class.isAssignableFrom(type)) {
-            return double[].class;
-        }
-        if (CharVector.class.isAssignableFrom(type)) {
-            return char[].class;
-        }
-        if (ByteVector.class.isAssignableFrom(type)) {
-            return byte[].class;
-        }
-        if (ShortVector.class.isAssignableFrom(type)) {
-            return short[].class;
-        }
-        if (LongVector.class.isAssignableFrom(type)) {
-            return long[].class;
-        }
-        if (FloatVector.class.isAssignableFrom(type)) {
-            return float[].class;
-        }
-        throw new IllegalStateException("Unknown Vector type : " + type);
-    }
-
 
     /**
      * Replaces {@code origExpr} with {@code newExpr} in {@code parentNode}. Throws an exception if {@code origExpr}
@@ -1351,7 +828,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                                 expressions[ei]);
                         expressionTypes[ei] = Object.class;
                     } else {
-                        expressionTypes[ei] = convertVector(expressionTypes[ei],
+                        expressionTypes[ei] = OverloadResolver.convertVector(expressionTypes[ei],
                                 typeArguments[ei] == null ? null : typeArguments[ei][0]);
                     }
                 }
@@ -1388,7 +865,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 expressions[ai] =
                         new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
                                 new NodeList<>(expressions[ai]));
-                expressionTypes[ai] = convertVector(expressionTypes[ai],
+                expressionTypes[ai] = OverloadResolver.convertVector(expressionTypes[ai],
                         typeArguments[ai] == null ? null : typeArguments[ai][0]);
             }
         }
@@ -1411,7 +888,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 expressions[lastArgIndex] =
                         new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
                                 new NodeList<>(expressions[lastArgIndex]));
-                expressionTypes[lastArgIndex] = convertVector(expressionTypes[lastArgIndex],
+                expressionTypes[lastArgIndex] = OverloadResolver.convertVector(expressionTypes[lastArgIndex],
                         typeArguments[lastArgIndex] == null ? null : typeArguments[lastArgIndex][0]);
                 allExpressionTypesArePrimitive = false;
             } else if (nArgExpressions == nArgs
@@ -1665,8 +1142,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             return binaryOpOverloadMethod.accept(this, args);
         }
 
-        return getMethodReturnType(null, methodName, new Class[] {lhType, rhType},
-                getTypeArguments(n.getLeft(), n.getRight()));
+        return overloadResolver.resolveMethod(null, methodName, new Class[] {lhType, rhType},
+                getTypeArguments(n.getLeft(), n.getRight())).getReturnType();
     }
 
     @Override
@@ -2406,7 +1883,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final Class<?>[][] typeArguments = getTypeArguments(argExpressions);
 
         final String methodName = n.getNameAsString();
-        final Method method = getMethod(scopeType, methodName, expressionTypes, typeArguments);
+        final Method method = overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments);
 
 
         // TODO: we can swap out method calls for better ones here, e.g. python functions to Java ones, or
@@ -2427,7 +1904,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
         n.setArguments(NodeList.nodeList(convertedArgExpressions));
 
-        if (isPotentialImplicitCall(methodName, method.getDeclaringClass())) {
+        if (OverloadResolver.isPotentialImplicitCall(methodName, method.getDeclaringClass())) {
             // TODO: DH-20402: figure out how to handle this better
             formulaMethodInvocations.setUsedImplicitCall();
             if (scopeType == null) { // python func call or Groovy closure call
@@ -2542,7 +2019,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             tryVectorizePythonCallable(n, scopeType, convertedArgExpressions, argTypes);
         }
 
-        return calculateMethodReturnTypeUsingGenerics(scopeType, n.getScope().orElse(null), method, expressionTypes,
+        return overloadResolver.inferReturnType(scopeType, n.getScope().orElse(null), method, expressionTypes,
                 typeArguments);
     }
 
@@ -2890,7 +2367,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final Class<?>[][] typeArguments = getTypeArguments(expressions);
 
-        final Constructor<?> constructor = getConstructor(ret, expressionTypes, typeArguments);
+        final Constructor<?> constructor = overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments);
         formulaMethodInvocations.add(constructor);
 
         final Class<?>[] argumentTypes = constructor.getParameterTypes();
@@ -3504,7 +2981,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    private static class ParserResolutionFailure extends RuntimeException {
+    public static class ParserResolutionFailure extends RuntimeException {
         public ParserResolutionFailure(String message) {
             super(message);
         }
