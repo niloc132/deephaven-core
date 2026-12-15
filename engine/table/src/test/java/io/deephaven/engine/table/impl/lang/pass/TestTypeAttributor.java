@@ -198,6 +198,38 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
+    // The function an operator or cast becomes is recorded on it; operators that stay operators record none.
+    @Test
+    public void members() {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"X + 1", "plus(int,int)"},
+                {"X == 1", "eq(int,int)"},
+                {"X != 1", "eq(int,int)"},
+                {"B == null", "isNull(java.lang.Object)"},
+                {"-B", "negate(int)"},
+                {"!Z", "not(java.lang.Boolean)"},
+                {"(long) X", "longCast(int)"},
+                {"(long) B", "longCast(int)"},
+                {"S + X", "none"},
+                {"(Integer) X", "none"}}) {
+            final Expression parsed = JavaExpressionParser.parseExpression(c[0]);
+            new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES).resolve(parsed);
+            new TypeAttributor(new ClassLookup(PACKAGES, List.of(), STATICS),
+                    new OverloadResolver(STATICS, VARIABLES, Map.of(), name -> {
+                    })).attribute(parsed);
+            final String actual = parsed.containsData(TypeAttributor.MEMBER)
+                    ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays
+                            .stream(parsed.getData(TypeAttributor.MEMBER).getParameterTypes())
+                            .map(Class::getName).collect(Collectors.joining(",")) + ")"
+                    : "none";
+            if (!actual.equals(c[1])) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
+            }
+        }
+        assertNone(mismatches);
+    }
+
     // A node whose children are not all typed stays untyped.
     @Test
     public void untypedChild() {

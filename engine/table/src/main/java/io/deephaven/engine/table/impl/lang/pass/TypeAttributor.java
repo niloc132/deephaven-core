@@ -35,6 +35,9 @@ public final class TypeAttributor {
     /** Why a covered node could not be typed. */
     public static final DataKey<String> FAILURE = new DataKey<>() {};
 
+    /** The function an operator or cast becomes; for a cast that unboxes and widens, the outer cast function. */
+    public static final DataKey<Method> MEMBER = new DataKey<>() {};
+
     private final ClassLookup classLookup;
     private final OverloadResolver overloadResolver;
 
@@ -193,13 +196,13 @@ public final class TypeAttributor {
             try {
                 Class<?> argType = exprType;
                 if (isUnboxingAndWidening) {
-                    argType = castReturnType(unboxedExprType.getSimpleName() + "Cast", exprType);
+                    argType = castReturnType(null, unboxedExprType.getSimpleName() + "Cast", exprType);
                     if (argType != unboxedExprType) {
                         n.setData(FAILURE, "unboxing cast returns " + argType.getName());
                         return;
                     }
                 }
-                final Class<?> castType = castReturnType(castMethodName, argType);
+                final Class<?> castType = castReturnType(n, castMethodName, argType);
                 if (castType != ret) {
                     n.setData(FAILURE, castMethodName + " returns " + castType.getName());
                     return;
@@ -243,8 +246,8 @@ public final class TypeAttributor {
         }
         try {
             final Class<?> type = op == BinaryExpr.Operator.EQUALS || op == BinaryExpr.Operator.NOT_EQUALS
-                    ? equalsType(left, right, lhType, rhType)
-                    : operatorFunctionType(op, left, right, lhType, rhType);
+                    ? equalsType(n, left, right, lhType, rhType)
+                    : operatorFunctionType(n, op, left, right, lhType, rhType);
             if (op == BinaryExpr.Operator.NOT_EQUALS && type != boolean.class) {
                 n.setData(FAILURE, "!= is the negation of an == of type " + type.getName());
                 return;
@@ -255,29 +258,29 @@ public final class TypeAttributor {
         }
     }
 
-    private Class<?> equalsType(final Expression left, final Expression right, final Class<?> lhType,
-            final Class<?> rhType) {
+    private Class<?> equalsType(final Expression owner, final Expression left, final Expression right,
+            final Class<?> lhType, final Class<?> rhType) {
         if (left.isNullLiteralExpr()) {
-            return isNullType(right, rhType);
+            return isNullType(owner, right, rhType);
         }
         if (right.isNullLiteralExpr()) {
-            return isNullType(left, lhType);
+            return isNullType(owner, left, lhType);
         }
-        return operatorFunctionType(BinaryExpr.Operator.EQUALS, left, right, lhType, rhType);
+        return operatorFunctionType(owner, BinaryExpr.Operator.EQUALS, left, right, lhType, rhType);
     }
 
     // isNull(x); as the parser, a numeric or Character box is cast to Object first, so it has no type arguments.
-    private Class<?> isNullType(final Expression arg, final Class<?> argType) {
+    private Class<?> isNullType(final Expression owner, final Expression arg, final Class<?> argType) {
         final boolean castToObject = TypeUtils.isBoxedType(argType) && argType != Boolean.class;
-        return callType("isNull", new Class<?>[] {castToObject ? Object.class : argType},
+        return callType(owner, "isNull", new Class<?>[] {castToObject ? Object.class : argType},
                 castToObject ? new Class<?>[1][] : overloadResolver.typeArguments(arg));
     }
 
-    private Class<?> operatorFunctionType(final BinaryExpr.Operator op, final Expression left, final Expression right,
-            final Class<?> lhType, final Class<?> rhType) {
+    private Class<?> operatorFunctionType(final Expression owner, final BinaryExpr.Operator op, final Expression left,
+            final Expression right, final Class<?> lhType, final Class<?> rhType) {
         final boolean isArray = lhType.isArray() || rhType.isArray()
                 || QueryLanguageParser.isTypedVector(lhType) || QueryLanguageParser.isTypedVector(rhType);
-        return callType(QueryLanguageParser.getOperatorName(op) + (isArray ? "Array" : ""),
+        return callType(owner, QueryLanguageParser.getOperatorName(op) + (isArray ? "Array" : ""),
                 new Class<?>[] {lhType, rhType}, overloadResolver.typeArguments(left, right));
     }
 
@@ -302,7 +305,7 @@ public final class TypeAttributor {
         }
         final boolean unbox = op == UnaryExpr.Operator.MINUS && TypeUtils.isBoxedType(operandType);
         try {
-            n.setData(TYPE, callType(op == UnaryExpr.Operator.MINUS ? "negate" : "not",
+            n.setData(TYPE, callType(n, op == UnaryExpr.Operator.MINUS ? "negate" : "not",
                     new Class<?>[] {unbox ? TypeUtils.getUnboxedType(operandType) : operandType},
                     unbox ? new Class<?>[1][] : overloadResolver.typeArguments(operand)));
         } catch (RuntimeException e) {
@@ -310,15 +313,22 @@ public final class TypeAttributor {
         }
     }
 
-    // The type an unqualified call to a static-imported function returns.
-    private Class<?> callType(final String name, final Class<?>[] argTypes, final Class<?>[][] typeArgs) {
+    // The type an unqualified call to a static-imported function returns; the function is recorded on owner.
+    private Class<?> callType(final Expression owner, final String name, final Class<?>[] argTypes,
+            final Class<?>[][] typeArgs) {
         final Method method = overloadResolver.resolveMethod(null, name, argTypes, typeArgs);
+        owner.setData(MEMBER, method);
         return overloadResolver.inferReturnType(null, null, method, argTypes, typeArgs);
     }
 
-    private Class<?> castReturnType(final String castMethodName, final Class<?> argType) {
-        return overloadResolver.resolveMethod(null, castMethodName, new Class<?>[] {argType}, new Class<?>[1][])
-                .getReturnType();
+    // The cast function's return type; recorded on owner unless it is null.
+    private Class<?> castReturnType(final Expression owner, final String castMethodName, final Class<?> argType) {
+        final Method method =
+                overloadResolver.resolveMethod(null, castMethodName, new Class<?>[] {argType}, new Class<?>[1][]);
+        if (owner != null) {
+            owner.setData(MEMBER, method);
+        }
+        return method.getReturnType();
     }
 
     // Children are already typed.
