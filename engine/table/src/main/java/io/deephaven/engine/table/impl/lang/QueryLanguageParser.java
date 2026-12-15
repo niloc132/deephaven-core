@@ -84,6 +84,7 @@ import com.github.javaparser.ast.visitor.GenericVisitor;
 import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
+import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import groovy.lang.Closure;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
@@ -349,6 +350,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             WrapperNode wrapperNode = new WrapperNode(expr);
             expr.setParentNode(wrapperNode);
+
+            if (VERIFY_AST_CHANGES) {
+                // bindings for visit(NameExpr) to check against; the parser does not read them yet
+                new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables)
+                        .resolve(expr);
+            }
 
             Class<?> type = expr.accept(this, VisitArgs.FULL);
 
@@ -1467,7 +1474,27 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(NameExpr n, VisitArgs args) {
         final String nameStr = n.getNameAsString();
-        return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
+        if (!VERIFY_AST_CHANGES || !n.containsData(NameResolver.BINDING)) {
+            return nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
+        }
+        // a name the user wrote; names the parser creates while rewriting have no binding
+        final NameResolver.Binding binding = n.getData(NameResolver.BINDING);
+        final Class<?> type;
+        try {
+            type = nameLookupCache.computeIfAbsent(nameStr, this::resolveName);
+        } catch (ParserResolutionFailure e) {
+            if (binding.kind() != NameResolver.Kind.UNRESOLVED) {
+                throw new ParserVerificationFailure(
+                        "Name resolver differs for " + nameStr + ": parser fails, resolver " + binding);
+            }
+            throw e;
+        }
+        final boolean isVariable = variables.get(nameStr) != null;
+        if (type != binding.type() || isVariable != (binding.kind() == NameResolver.Kind.VARIABLE)) {
+            throw new ParserVerificationFailure("Name resolver differs for " + nameStr + ": parser "
+                    + (isVariable ? "VARIABLE " : "") + type.getName() + ", resolver " + binding);
+        }
+        return type;
     }
 
     private Class<?> resolveName(final String nameStr) {
