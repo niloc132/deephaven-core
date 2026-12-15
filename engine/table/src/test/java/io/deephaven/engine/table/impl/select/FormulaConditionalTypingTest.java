@@ -11,7 +11,6 @@ import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.TableTools;
 import io.deephaven.vector.IntVectorDirect;
 import org.junit.Assume;
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -167,8 +166,6 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         }
     }
 
-    // TODO BEFORE MERGE: enable once DH-24658 (unary minus on a boxed operand) is on this branch.
-    @Ignore("parser asserts on a boxed operand of unary minus")
     @Test
     public void boxedConditionalNegated() {
         ExecutionContext.getContext().getQueryLibrary().importClass(Boxes.class);
