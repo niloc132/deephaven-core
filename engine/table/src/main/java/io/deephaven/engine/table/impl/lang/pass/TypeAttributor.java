@@ -5,7 +5,9 @@ package io.deephaven.engine.table.impl.lang.pass;
 
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.UnaryExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -17,6 +19,7 @@ import io.deephaven.util.type.TypeUtils;
 import org.jpy.PyObject;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Method;
 
 /**
  * Gives expressions their static types, bottom-up over the tree as the user wrote it, without rewriting anything. Names
@@ -209,6 +212,110 @@ public final class TypeAttributor {
         n.setData(TYPE, ret);
     }
 
+    /**
+     * As the parser: string concatenation, {@code &&}, {@code ||}, and {@code ==}, {@code !=}, {@code |}, {@code &},
+     * {@code ^} on two booleans stay operators; {@code x == null} becomes {@code isNull(x)}; {@code a != b} is
+     * {@code !(a == b)}; anything else becomes the operator's function (plus, eq, ..., with an Array suffix for arrays
+     * and vectors) and has its return type.
+     */
+    private void typeBinary(final BinaryExpr n) {
+        final Expression left = n.getLeft();
+        final Expression right = n.getRight();
+        if (!left.containsData(TYPE) || !right.containsData(TYPE)) {
+            return;
+        }
+        final Class<?> lhType = left.getData(TYPE);
+        final Class<?> rhType = right.getData(TYPE);
+        final BinaryExpr.Operator op = n.getOperator();
+        if ((lhType == String.class || rhType == String.class) && op == BinaryExpr.Operator.PLUS) {
+            n.setData(TYPE, String.class);
+            return;
+        }
+        final boolean isPrimitiveBooleanOperation =
+                boolean.class.equals(lhType) && boolean.class.equals(rhType) && (op == BinaryExpr.Operator.EQUALS
+                        || op == BinaryExpr.Operator.NOT_EQUALS
+                        || op == BinaryExpr.Operator.BINARY_OR
+                        || op == BinaryExpr.Operator.BINARY_AND
+                        || op == BinaryExpr.Operator.XOR);
+        if (op == BinaryExpr.Operator.OR || op == BinaryExpr.Operator.AND || isPrimitiveBooleanOperation) {
+            n.setData(TYPE, boolean.class);
+            return;
+        }
+        try {
+            final Class<?> type = op == BinaryExpr.Operator.EQUALS || op == BinaryExpr.Operator.NOT_EQUALS
+                    ? equalsType(left, right, lhType, rhType)
+                    : operatorFunctionType(op, left, right, lhType, rhType);
+            if (op == BinaryExpr.Operator.NOT_EQUALS && type != boolean.class) {
+                n.setData(FAILURE, "!= is the negation of an == of type " + type.getName());
+                return;
+            }
+            n.setData(TYPE, type);
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+        }
+    }
+
+    private Class<?> equalsType(final Expression left, final Expression right, final Class<?> lhType,
+            final Class<?> rhType) {
+        if (left.isNullLiteralExpr()) {
+            return isNullType(right, rhType);
+        }
+        if (right.isNullLiteralExpr()) {
+            return isNullType(left, lhType);
+        }
+        return operatorFunctionType(BinaryExpr.Operator.EQUALS, left, right, lhType, rhType);
+    }
+
+    // isNull(x); as the parser, a numeric or Character box is cast to Object first, so it has no type arguments.
+    private Class<?> isNullType(final Expression arg, final Class<?> argType) {
+        final boolean castToObject = TypeUtils.isBoxedType(argType) && argType != Boolean.class;
+        return callType("isNull", new Class<?>[] {castToObject ? Object.class : argType},
+                castToObject ? new Class<?>[1][] : overloadResolver.typeArguments(arg));
+    }
+
+    private Class<?> operatorFunctionType(final BinaryExpr.Operator op, final Expression left, final Expression right,
+            final Class<?> lhType, final Class<?> rhType) {
+        final boolean isArray = lhType.isArray() || rhType.isArray()
+                || QueryLanguageParser.isTypedVector(lhType) || QueryLanguageParser.isTypedVector(rhType);
+        return callType(QueryLanguageParser.getOperatorName(op) + (isArray ? "Array" : ""),
+                new Class<?>[] {lhType, rhType}, overloadResolver.typeArguments(left, right));
+    }
+
+    /**
+     * As the parser: only {@code !} and unary minus are supported. On a boolean either keeps the operand's type;
+     * otherwise {@code !} becomes not, and minus becomes negate, unboxing a boxed operand first.
+     */
+    private void typeUnary(final UnaryExpr n) {
+        final UnaryExpr.Operator op = n.getOperator();
+        if (op != UnaryExpr.Operator.LOGICAL_COMPLEMENT && op != UnaryExpr.Operator.MINUS) {
+            n.setData(FAILURE, "Unary operation (" + op.name() + ") not supported");
+            return;
+        }
+        final Expression operand = n.getExpression();
+        if (!operand.containsData(TYPE)) {
+            return;
+        }
+        final Class<?> operandType = operand.getData(TYPE);
+        if (boolean.class.equals(operandType)) {
+            n.setData(TYPE, boolean.class);
+            return;
+        }
+        final boolean unbox = op == UnaryExpr.Operator.MINUS && TypeUtils.isBoxedType(operandType);
+        try {
+            n.setData(TYPE, callType(op == UnaryExpr.Operator.MINUS ? "negate" : "not",
+                    new Class<?>[] {unbox ? TypeUtils.getUnboxedType(operandType) : operandType},
+                    unbox ? new Class<?>[1][] : overloadResolver.typeArguments(operand)));
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+        }
+    }
+
+    // The type an unqualified call to a static-imported function returns.
+    private Class<?> callType(final String name, final Class<?>[] argTypes, final Class<?>[][] typeArgs) {
+        final Method method = overloadResolver.resolveMethod(null, name, argTypes, typeArgs);
+        return overloadResolver.inferReturnType(null, null, method, argTypes, typeArgs);
+    }
+
     private Class<?> castReturnType(final String castMethodName, final Class<?> argType) {
         return overloadResolver.resolveMethod(null, castMethodName, new Class<?>[] {argType}, new Class<?>[1][])
                 .getReturnType();
@@ -242,6 +349,10 @@ public final class TypeAttributor {
             n.setData(TYPE, QueryLanguageParser.NULL_CLASS);
         } else if (n.isCastExpr()) {
             typeCast(n.asCastExpr());
+        } else if (n.isBinaryExpr()) {
+            typeBinary(n.asBinaryExpr());
+        } else if (n.isUnaryExpr()) {
+            typeUnary(n.asUnaryExpr());
         } else if (n.isEnclosedExpr()) {
             final Expression inner = n.asEnclosedExpr().getInner();
             if (inner.containsData(TYPE)) {

@@ -143,6 +143,24 @@ public final class OverloadResolver {
         return bestMethod;
     }
 
+    /**
+     * Gets the type arguments corresponding to the {@code expressions}, if there are any declared.
+     *
+     * @param expressions The expressions to check type arguments for.
+     * @return An array with the same length as {@code expressions},
+     */
+    public Class<?>[][] typeArguments(final Expression... expressions) {
+        final Class<?>[][] typeArgs = new Class[expressions.length][];
+
+        for (int i = 0; i < expressions.length; i++) {
+            if ((expressions[i] instanceof NameExpr)) {
+                typeArgs[i] = variableTypeArguments.get(((NameExpr) expressions[i]).getNameAsString());
+            }
+        }
+
+        return typeArgs;
+    }
+
     /** Whether a call to {@code methodName} on {@code methodClass} is an implicit {@code call()}. */
     public static boolean isPotentialImplicitCall(final String methodName, final Class<?> methodClass) {
         final boolean isPotentialPythonImplicitCall =

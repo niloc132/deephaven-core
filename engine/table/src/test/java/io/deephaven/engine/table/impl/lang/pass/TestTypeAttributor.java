@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import io.deephaven.engine.table.impl.lang.JavaExpressionParser;
 import io.deephaven.engine.table.impl.lang.QueryLanguageFunctionUtils;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
+import io.deephaven.function.Basic;
 import io.deephaven.util.QueryConstants;
 import org.junit.Test;
 
@@ -21,9 +22,10 @@ import static org.junit.Assert.assertTrue;
 public class TestTypeAttributor {
 
     private static final Map<String, Class<?>> VARIABLES =
-            Map.of("X", int.class, "S", String.class, "B", Integer.class);
+            Map.of("X", int.class, "S", String.class, "B", Integer.class, "Z", Boolean.class, "IA", int[].class);
     private static final List<Package> PACKAGES = List.of(Math.class.getPackage());
-    private static final List<Class<?>> STATICS = List.of(QueryConstants.class, QueryLanguageFunctionUtils.class);
+    private static final List<Class<?>> STATICS =
+            List.of(QueryConstants.class, QueryLanguageFunctionUtils.class, Basic.class);
 
     // Each expression node in `expression`, in source order, as text:type, text:FAIL, or text:- when untyped.
     private static String types(final String expression) {
@@ -139,11 +141,68 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
-    // A node of a kind not covered yet stays untyped; its children are still typed.
+    // An operator has the return type of the function it becomes (plus, eq, divide, ...), except string +, && and ||,
+    // and ==, !=, |, & and ^ on two booleans, which stay operators.
     @Test
-    public void uncoveredParent() {
+    public void binaryOperators() {
         final List<String> mismatches = new ArrayList<>();
-        check(mismatches, "X + 1", "X + 1:- X:int 1:int");
+        check(mismatches, "X + 1", "X + 1:int X:int 1:int");
+        check(mismatches, "X + 1.5", "X + 1.5:double X:int 1.5:double");
+        check(mismatches, "X + 1L", "X + 1L:long X:int 1L:long");
+        check(mismatches, "X / 2", "X / 2:double X:int 2:int");
+        check(mismatches, "X % 2", "X % 2:int X:int 2:int");
+        check(mismatches, "X & 1", "X & 1:int X:int 1:int");
+        check(mismatches, "X == 1", "X == 1:boolean X:int 1:int");
+        check(mismatches, "X != 1", "X != 1:boolean X:int 1:int");
+        check(mismatches, "X >= 1", "X >= 1:boolean X:int 1:int");
+        check(mismatches, "S > S", "S > S:boolean S:String S:String");
+        check(mismatches, "IA == IA", "IA == IA:boolean[] IA:int[] IA:int[]");
+        assertNone(mismatches);
+    }
+
+    @Test
+    public void operatorsThatStayOperators() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "S + X", "S + X:String S:String X:int");
+        check(mismatches, "X + S", "X + S:String X:int S:String");
+        check(mismatches, "true && false", "true && false:boolean true:boolean false:boolean");
+        check(mismatches, "Z || Z", "Z || Z:boolean Z:Boolean Z:Boolean");
+        check(mismatches, "true ^ false", "true ^ false:boolean true:boolean false:boolean");
+        check(mismatches, "true != false", "true != false:boolean true:boolean false:boolean");
+        assertNone(mismatches);
+    }
+
+    // `x == null` and `null == x` become isNull(x); `!=` becomes the negation of `==`.
+    @Test
+    public void nullTests() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "B == null", "B == null:boolean B:Integer null:null");
+        check(mismatches, "null == S", "null == S:boolean null:null S:String");
+        check(mismatches, "X != null", "X != null:boolean X:int null:null");
+        assertNone(mismatches);
+    }
+
+    // Unary minus becomes negate, unboxing a boxed operand first; ! becomes not, except on a boolean; a boolean
+    // operand of either operator stays as the operand's type. Other unary operators are rejected.
+    @Test
+    public void unaryOperators() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "-X", "-X:int X:int");
+        check(mismatches, "-1.5", "-1.5:double 1.5:double");
+        check(mismatches, "-B", "-B:int B:Integer");
+        check(mismatches, "!true", "!true:boolean true:boolean");
+        check(mismatches, "!Z", "!Z:Boolean Z:Boolean");
+        check(mismatches, "-true", "-true:boolean true:boolean");
+        check(mismatches, "+X", "+X:FAIL X:int");
+        check(mismatches, "~X", "~X:FAIL X:int");
+        assertNone(mismatches);
+    }
+
+    // A node whose children are not all typed stays untyped.
+    @Test
+    public void untypedChild() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "nope + 1", "nope + 1:- nope:FAIL 1:int");
         assertNone(mismatches);
     }
 }

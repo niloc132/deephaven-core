@@ -716,15 +716,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * @return An array with the same length as {@code expressions},
      */
     private Class<?>[][] getTypeArguments(Expression... expressions) {
-        final Class<?>[][] typeArgs = new Class[expressions.length][];
-
-        for (int i = 0; i < expressions.length; i++) {
-            if ((expressions[i] instanceof NameExpr)) {
-                typeArgs[i] = variableTypeArguments.get(((NameExpr) expressions[i]).getNameAsString());
-            }
-        }
-
-        return typeArgs;
+        return overloadResolver.typeArguments(expressions);
     }
 
     /**
