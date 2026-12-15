@@ -332,6 +332,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
 
+        final String inputExpression = expression;
+        boolean manifestRecorded = false;
+
         // Convert backticks *before* converting single equals!
         // Backticks must be converted first in order to properly identify single-equals signs within
         // String and char literals, which should *not* be converted.
@@ -358,26 +361,37 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 type = Object.class;
             }
 
-            final String printedSource = printer.builder.toString();
+            final Node parsedNode = wrapperNode.getChildNodes().get(0);
+            final String printedSource = JavaSourcePrinter.print(parsedNode);
+
+            if (unboxArguments && ParserOutputManifest.enabled()) {
+                recordManifest(inputExpression, "type=" + type.getName() + "\nsource=" + printedSource
+                        + "\nvariablesUsed=" + new TreeSet<>(variablesUsed)
+                        + "\nmethods=" + formulaMethodInvocations.getUsedMethods()
+                        + "\nconstructors=" + formulaMethodInvocations.getUsedConstructors()
+                        + "\nimplicitCalls=" + formulaMethodInvocations.hasImplicitCalls());
+                manifestRecorded = true;
+            }
 
             if (VERIFY_AST_CHANGES) {
-                final Node parsedNode = wrapperNode.getChildNodes().get(0);
+                final String visitorPrinterResult = printer.builder.toString();
+                // Before the LexicalPreservingPrinter check, which would hide a difference in any expression it
+                // rejects.
+                if (!printedSource.equals(visitorPrinterResult)) {
+                    throw new ParserVerificationFailure("Tree printer differs!\n" +
+                            "    Original printer result : " + visitorPrinterResult + ".\n" +
+                            "    Tree printer result     : " + printedSource);
+                }
+
                 parsedNode.setParentNode(null); // LexicalPreservingPrinter crashes on WrapperNode.
                 final String parserExpressionDumped = LexicalPreservingPrinter.print(parsedNode);
 
                 // Compare the output from the LexicalPreservingPrinter (after modifying the AST) with the
                 // output from the printer to ensure behavior is the same:
-                if (!parserExpressionDumped.equals(printedSource)) {
+                if (!parserExpressionDumped.equals(visitorPrinterResult)) {
                     throw new ParserVerificationFailure("Expression changed!\n" +
-                            "    Original printer result : " + printedSource + ".\n" +
+                            "    Original printer result : " + visitorPrinterResult + ".\n" +
                             "    Printed AST expression  : " + parserExpressionDumped);
-                }
-
-                final String treePrinterResult = JavaSourcePrinter.print(parsedNode);
-                if (!treePrinterResult.equals(printedSource)) {
-                    throw new ParserVerificationFailure("Tree printer differs!\n" +
-                            "    Original printer result : " + printedSource + ".\n" +
-                            "    Tree printer result     : " + treePrinterResult);
                 }
             }
 
@@ -404,10 +418,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 }
             }
 
-            result = new Result(type, printer.builder.toString(), variablesUsed, this.queryScopeVariables,
+            result = new Result(type, printedSource, variablesUsed, this.queryScopeVariables,
                     isConstantValueExpression, shiftedColumnDefinitions, timeConversionResult,
                     formulaMethodInvocations);
         } catch (Throwable e) {
+            if (unboxArguments && !manifestRecorded && ParserOutputManifest.enabled()) {
+                recordManifest(inputExpression, "throws=" + e.getClass().getName() + "\nmessage="
+                        + ParserOutputManifest.withoutStackFrames(String.valueOf(e.getMessage())));
+            }
             // need to catch it and make a new one because it contains unserializable variables...
             final StringBuilder exceptionMessageBuilder = new StringBuilder(1024)
                     .append("\n\nHaving trouble with the following expression:\n")
@@ -443,6 +461,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             throw newException;
         }
+    }
+
+    // TODO BEFORE MERGE: remove with ParserOutputManifest.
+    private void recordManifest(final String inputExpression, final String output) {
+        ParserOutputManifest.record(inputExpression, packageImports, classImports, staticImports, variables,
+                variableTypeArguments, queryScopeVariables, columnVariables, output);
     }
 
     public static final class QueryLanguageParseException extends Exception {
@@ -2110,6 +2134,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 if (ret != null) {
                     printer.append('.');
                     printer.append(className);
+                    n.setData(JavaSourcePrinter.PRINT_WITHOUT_TYPE_ARGUMENTS, Boolean.TRUE);
                     return ret;
                 }
             }
