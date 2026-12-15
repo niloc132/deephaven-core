@@ -83,6 +83,7 @@ import com.github.javaparser.ast.visitor.GenericVisitorAdapter;
 import com.github.javaparser.ast.visitor.GenericVisitor;
 import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
+import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import groovy.lang.Closure;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
@@ -370,6 +371,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     throw new ParserVerificationFailure("Expression changed!\n" +
                             "    Original printer result : " + printedSource + ".\n" +
                             "    Printed AST expression  : " + parserExpressionDumped);
+                }
+
+                final String treePrinterResult = JavaSourcePrinter.print(parsedNode);
+                if (!treePrinterResult.equals(printedSource)) {
+                    throw new ParserVerificationFailure("Tree printer differs!\n" +
+                            "    Original printer result : " + printedSource + ".\n" +
+                            "    Tree printer result     : " + treePrinterResult);
                 }
             }
 
@@ -3014,6 +3022,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ObjectCreationExpr n, VisitArgs printer) {
+        if (n.getAnonymousClassBody().isPresent()) {
+            throw new UnsupportedOperationException("Anonymous classes are not supported: " + n);
+        }
+        if (n.getScope().isPresent()) {
+            throw new UnsupportedOperationException(
+                    "Creating an inner class instance from an outer instance is not supported: " + n);
+        }
         printer.append("new ");
 
         final Class<?> ret = n.getType().accept(this, printer);
