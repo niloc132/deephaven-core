@@ -6,6 +6,9 @@ package io.deephaven.engine.table.impl.lang.pass;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.Expression;
 import io.deephaven.engine.table.impl.lang.JavaExpressionParser;
+import io.deephaven.engine.table.impl.lang.PyCallableWrapperDummyImpl;
+import io.deephaven.engine.util.PyCallableWrapper;
+import org.jpy.PyObject;
 import io.deephaven.engine.table.impl.lang.QueryLanguageFunctionUtils;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.function.Basic;
@@ -24,9 +27,22 @@ import static org.junit.Assert.assertTrue;
 
 public class TestTypeAttributor {
 
-    // Q is a query-scope variable read as its primitive; L a List<String>; F a Groovy closure.
-    private static final Map<String, Class<?>> VARIABLES = Map.of("X", int.class, "S", String.class, "B",
-            Integer.class, "Z", Boolean.class, "IA", int[].class, "Q", int.class, "L", List.class, "F", Closure.class);
+    // Q is a query-scope variable read as its primitive; L a List<String>; F a Groovy closure; P, PS, PB, PV and PR
+    // Python callables (VALUES); PO a Python object.
+    private static final Map<String, Class<?>> VARIABLES = Map.ofEntries(Map.entry("X", int.class),
+            Map.entry("S", String.class), Map.entry("B", Integer.class), Map.entry("Z", Boolean.class),
+            Map.entry("IA", int[].class), Map.entry("Q", int.class), Map.entry("L", List.class),
+            Map.entry("F", Closure.class), Map.entry("P", PyCallableWrapper.class),
+            Map.entry("PS", PyCallableWrapper.class), Map.entry("PB", PyCallableWrapper.class),
+            Map.entry("PV", PyCallableWrapper.class), Map.entry("PR", PyCallableWrapper.class),
+            Map.entry("PO", PyObject.class));
+    private static final Map<String, Object> VALUES = Map.of(
+            "F", new Closure<Object>(null) {},
+            "P", python(int.class, false),
+            "PS", python(String.class, false),
+            "PB", python(boolean[].class, false),
+            "PV", python(null, false),
+            "PR", python(int.class, true));
     private static final Map<String, Class<?>[]> TYPE_ARGUMENTS = Map.of("L", new Class<?>[] {String.class});
     private static final Set<String> PRIMITIVE_SCOPE_VARIABLES = Set.of("Q");
     private static final List<Package> PACKAGES = List.of(Math.class.getPackage());
@@ -47,8 +63,25 @@ public class TestTypeAttributor {
         names.resolve(parsed);
         new TypeAttributor(names, new ClassLookup(PACKAGES, List.of(), STATICS),
                 new OverloadResolver(STATICS, VARIABLES, TYPE_ARGUMENTS, name -> {
-                }), PRIMITIVE_SCOPE_VARIABLES).attribute(parsed);
+                }), PRIMITIVE_SCOPE_VARIABLES, new ScopeFunctions(VALUES)).attribute(parsed);
         return parsed;
+    }
+
+    // A Python callable declaring returnType (none when null) that rejects every call when rejecting.
+    private static PyCallableWrapper python(final Class<?> returnType, final boolean rejecting) {
+        return new PyCallableWrapperDummyImpl(List.of()) {
+            @Override
+            public Signature getSignature() {
+                return new Signature(List.of(), returnType);
+            }
+
+            @Override
+            public void verifyArguments(final Class<?>[] argTypes) {
+                if (rejecting) {
+                    throw new IllegalArgumentException("rejected");
+                }
+            }
+        };
     }
 
     private static String describe(final Node n) {
@@ -298,11 +331,30 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
-    // An implicit call of a Groovy closure or Python callable is typed with the Python pass, not yet.
+    // An implicit call is the function's call(...); a Python callable's call is cast to the return type it declares,
+    // when the parser can cast to it, and its arguments are checked against its signature.
     @Test
-    public void implicitCallsUntyped() {
+    public void implicitCalls() {
         final List<String> mismatches = new ArrayList<>();
-        check(mismatches, "F(X)", "F(X):- X:int");
+        check(mismatches, "F(X)", "F(X):Object X:int");
+        check(mismatches, "P(X)", "P(X):int X:int");
+        check(mismatches, "PS(X)", "PS(X):String X:int");
+        check(mismatches, "PB(X)", "PB(X):Boolean[] X:int");
+        check(mismatches, "PV(X)", "PV(X):Object X:int");
+        check(mismatches, "PR(X)", "PR(X):FAIL X:int");
+        assertNone(mismatches);
+    }
+
+    // A method or field of a Python object is reached through getAttribute; call and getAttribute themselves are
+    // ordinary calls. Kept quirk: a method call is checked against a top-level function of the same name.
+    @Test
+    public void pythonMembers() {
+        final List<String> mismatches = new ArrayList<>();
+        check(mismatches, "PO.foo(X)", "PO.foo(X):Object PO:PyObject X:int");
+        check(mismatches, "PO.bar", "PO.bar:PyObject PO:PyObject");
+        check(mismatches, "P.call(X)", "P.call(X):Object P:PyCallableWrapper X:int");
+        check(mismatches, "PO.getAttribute(S)", "PO.getAttribute(S):PyObject PO:PyObject S:String");
+        check(mismatches, "PO.PR(X)", "PO.PR(X):FAIL PO:PyObject X:int");
         assertNone(mismatches);
     }
 
@@ -371,7 +423,8 @@ public class TestTypeAttributor {
                 {"isNull(B)", "isNull(java.lang.Object)"},
                 {"Q.toString()", "toString()"},
                 {"new StringBuilder(S)", "java.lang.StringBuilder(java.lang.String)"},
-                {"L[0]", "get(int)"}}) {
+                {"L[0]", "get(int)"},
+                {"P(X)", "call([Ljava.lang.Object;)"}}) {
             final Expression parsed = attribute(c[0]);
             final String actual = parsed.containsData(TypeAttributor.MEMBER)
                     ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays

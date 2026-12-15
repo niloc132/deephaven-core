@@ -88,6 +88,7 @@ import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
+import io.deephaven.engine.table.impl.lang.pass.ScopeFunctions;
 import io.deephaven.engine.table.impl.lang.pass.TypeAttributor;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
@@ -440,7 +441,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 }
                 new TypeAttributor(nameResolver, classLookup,
                         new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
-                        }), primitiveScopeVariables).attribute(expr);
+                        }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
                 userNodes = expr.findAll(Node.class);
             } else {
                 userNodes = null;

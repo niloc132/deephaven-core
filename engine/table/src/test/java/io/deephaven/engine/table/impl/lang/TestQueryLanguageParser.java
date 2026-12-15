@@ -1921,6 +1921,31 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // An implicit Python call is cast to the return type its signature declares, a boolean array becoming Boolean[].
+    @Test
+    public void testImplicitPythonCallDeclaredReturnType() throws Exception {
+        final Map<String, Class<?>> declared =
+                Map.of("myPyInt", int.class, "myPyString", String.class, "myPyBooleans", boolean[].class);
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            declared.forEach((name, returnType) -> {
+                variables.put(name, PyCallableWrapper.class);
+                ExecutionContext.getContext().getQueryScope().putParam(name,
+                        new PyCallableWrapperDummyImpl(List.of(int.class)) {
+                            @Override
+                            public Signature getSignature() {
+                                return new Signature(List.of(new Parameter("x", Set.of(int.class))), returnType);
+                            }
+                        });
+            });
+            check("myPyInt(1)", "intCast(myPyInt.call(1))", int.class, new String[] {"myPyInt"});
+            check("myPyString(1)", "(java.lang.String) myPyString.call(1)", String.class,
+                    new String[] {"myPyString"});
+            check("myPyBooleans(1)", "(java.lang.Boolean[]) myPyBooleans.call(1)", Boolean[].class,
+                    new String[] {"myPyBooleans"});
+        }
+    }
+
     private PyCallableWrapper getMockPyCallable(Class<?>... parameterTypes) {
         return new PyCallableWrapperDummyImpl(List.of(parameterTypes));
     }

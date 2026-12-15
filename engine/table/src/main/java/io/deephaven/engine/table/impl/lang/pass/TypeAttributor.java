@@ -24,11 +24,14 @@ import com.github.javaparser.ast.type.Type;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.PyCallableWrapper;
 import io.deephaven.util.type.TypeUtils;
+import io.deephaven.vector.ObjectVector;
 import org.jpy.PyObject;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -55,6 +58,7 @@ public final class TypeAttributor {
     private final ClassLookup classLookup;
     private final OverloadResolver overloadResolver;
     private final Set<String> primitiveScopeVariables;
+    private final ScopeFunctions scopeFunctions;
 
     /**
      * @param nameResolver binds the NULL_ constants a conditional with a null branch takes
@@ -63,13 +67,16 @@ public final class TypeAttributor {
      *        become; give it a callback that does nothing, since the parser records the variables it uses
      * @param primitiveScopeVariables query-scope variables read as primitives (not columns); as a method's receiver,
      *        one is its box
+     * @param scopeFunctions the query-scope values called by name, for their declared return types and argument checks
      */
     public TypeAttributor(final NameResolver nameResolver, final ClassLookup classLookup,
-            final OverloadResolver overloadResolver, final Set<String> primitiveScopeVariables) {
+            final OverloadResolver overloadResolver, final Set<String> primitiveScopeVariables,
+            final ScopeFunctions scopeFunctions) {
         this.nameResolver = nameResolver;
         this.classLookup = classLookup;
         this.overloadResolver = overloadResolver;
         this.primitiveScopeVariables = primitiveScopeVariables;
+        this.scopeFunctions = scopeFunctions;
     }
 
     /** Records a {@link #TYPE} or {@link #FAILURE} on every node under {@code root} this pass covers. */
@@ -172,8 +179,17 @@ public final class TypeAttributor {
             return;
         }
         final Class<?> ret = targetType.getData(TYPE);
-        final Class<?> exprType = operand.getData(TYPE);
+        final String failure = castFailure(n, ret, operand.getData(TYPE));
+        if (failure != null) {
+            n.setData(FAILURE, failure);
+        } else {
+            n.setData(TYPE, ret);
+        }
+    }
 
+    // Why a cast of exprType to ret fails, or null when it is allowed; its cast function is recorded on owner unless
+    // owner is null.
+    private String castFailure(final Expression owner, final Class<?> ret, final Class<?> exprType) {
         final boolean fromPrimitive = exprType.isPrimitive();
         final boolean fromBoxedType = TypeUtils.isBoxedType(exprType);
         final Class<?> unboxedExprType = !fromBoxedType ? null : TypeUtils.getUnboxedType(exprType);
@@ -183,8 +199,7 @@ public final class TypeAttributor {
         boolean isUnboxingAndWidening = false;
         if (toPrimitive) {
             if (fromPrimitive && (ret.equals(boolean.class) ^ exprType.equals(boolean.class))) {
-                n.setData(FAILURE, incompatible);
-                return;
+                return incompatible;
             }
             if (fromBoxedType) {
                 isUnboxingAndWidening = QueryLanguageParser.isWideningPrimitiveConversion(unboxedExprType, ret);
@@ -192,14 +207,12 @@ public final class TypeAttributor {
                         && (boolean.class.equals(ret) ^ Boolean.class.equals(exprType)
                                 || char.class.equals(ret) && !Character.class.equals(exprType)
                                 || !isUnboxingAndWidening)) {
-                    n.setData(FAILURE, incompatible);
-                    return;
+                    return incompatible;
                 }
             }
         } else if (TypeUtils.isBoxedType(ret) && (fromPrimitive || fromBoxedType)
                 && !ret.equals(TypeUtils.getBoxedType(exprType))) {
-            n.setData(FAILURE, incompatible);
-            return;
+            return incompatible;
         }
 
         final boolean isPyUpgrade = (ret.equals(boolean.class) || ret.equals(Boolean.class) || ret.equals(String.class))
@@ -219,21 +232,18 @@ public final class TypeAttributor {
                 if (isUnboxingAndWidening) {
                     argType = castReturnType(null, unboxedExprType.getSimpleName() + "Cast", exprType);
                     if (argType != unboxedExprType) {
-                        n.setData(FAILURE, "unboxing cast returns " + argType.getName());
-                        return;
+                        return "unboxing cast returns " + argType.getName();
                     }
                 }
-                final Class<?> castType = castReturnType(n, castMethodName, argType);
+                final Class<?> castType = castReturnType(owner, castMethodName, argType);
                 if (castType != ret) {
-                    n.setData(FAILURE, castMethodName + " returns " + castType.getName());
-                    return;
+                    return castMethodName + " returns " + castType.getName();
                 }
             } catch (RuntimeException e) {
-                n.setData(FAILURE, e.getMessage());
-                return;
+                return e.getMessage();
             }
         }
-        n.setData(TYPE, ret);
+        return null;
     }
 
     /**
@@ -393,8 +403,9 @@ public final class TypeAttributor {
     /**
      * As the parser: a primitive query-scope variable as receiver is its box; isNull of a numeric or Character box
      * takes it as Object; a vector argument for an array parameter, or alone for a varargs array, is converted to its
-     * array before the return type is inferred. Implicit calls of a Groovy closure or Python callable, and calls on a
-     * Python callable, stay untyped.
+     * array before the return type is inferred, and every vector argument of a Python call is. An implicit call
+     * {@code f(x)} has the type of {@code f.call(x)}, cast to the return type a Python callable declares when the
+     * parser can cast to it; a method {@code obj.m(x)} of a Python object is a call of {@code obj}'s attribute m.
      */
     private void typeMethodCall(final MethodCallExpr n) {
         typeCall(n, n.getScope().orElse(null), n.getNameAsString(), n.getArguments().toArray(new Expression[0]));
@@ -435,18 +446,100 @@ public final class TypeAttributor {
             n.setData(FAILURE, e.getMessage());
             return;
         }
-        if (OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())
-                || scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
-            return;
-        }
         n.setData(MEMBER, method);
-        convertVectorArguments(method, argTypes, typeArgs);
-        n.setData(TYPE, overloadResolver.inferReturnType(scopeType, inferenceScope, method, argTypes, typeArgs));
+        final Class<?>[] written = argTypes.clone();
+        convertArguments(method, argTypes, typeArgs);
+        try {
+            if (!OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())
+                    || scopeType != null && (name.equals("call") || PyObject.class.isAssignableFrom(scopeType)
+                            && name.equals(QueryLanguageParser.GET_ATTRIBUTE_METHOD_NAME))) {
+                n.setData(TYPE,
+                        overloadResolver.inferReturnType(scopeType, inferenceScope, method, argTypes, typeArgs));
+                return;
+            }
+            // the parser calls the function with the converted arguments, which carry no type arguments
+            final Class<?>[][] callTypeArgs = typeArgs.clone();
+            for (int i = 0; i < argTypes.length; i++) {
+                if (argTypes[i] != written[i]) {
+                    callTypeArgs[i] = null;
+                }
+            }
+            n.setData(TYPE, scopeType == null
+                    ? implicitCallType(name, method, argTypes, callTypeArgs)
+                    // obj.m(x) is (new <wrapper>(obj.getAttribute("m"))).call(x); every wrapper's call returns Object
+                    : functionCallType(null, PyCallableWrapper.class, name, argTypes, callTypeArgs));
+        } catch (RuntimeException e) {
+            n.setData(FAILURE, e.getMessage());
+        }
+    }
+
+    // f(x) is f.call(x), for a Python callable cast to the return type it declares when that cast is allowed.
+    private Class<?> implicitCallType(final String name, final Method method, final Class<?>[] argTypes,
+            final Class<?>[][] typeArgs) {
+        final NameExpr callee = new NameExpr(name);
+        nameResolver.resolve(callee);
+        final Class<?> callType = functionCallType(callee, callee.getData(NameResolver.BINDING).type(), name,
+                argTypes, typeArgs);
+        if (!PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass())) {
+            return callType;
+        }
+        final Optional<Class<?>> declared =
+                scopeFunctions.lookup(name).flatMap(ScopeFunctions.ScopeFunction::declaredReturnType);
+        if (declared.isEmpty()) {
+            return callType;
+        }
+        final Class<?> target = declaredReturnCast(declared.get());
+        return target != null && castFailure(null, target, callType) == null ? target : callType;
+    }
+
+    /**
+     * The type the parser casts a call to for a declared return type: a primitive; an array of primitives (of Boolean
+     * for boolean); an array of String, Boolean or Instant, named by its simple name; Boolean, String or Instant. Null
+     * when it adds no cast or the cast's type name does not resolve.
+     */
+    private Class<?> declaredReturnCast(final Class<?> declared) {
+        if (declared == void.class) {
+            throw new IllegalArgumentException("No cast for a declared return type of void");
+        }
+        if (declared.isPrimitive()) {
+            return declared;
+        }
+        final Class<?> component = declared.getComponentType();
+        if (component != null) {
+            if (component == boolean.class) {
+                return Boolean[].class;
+            }
+            if (component.isPrimitive()) {
+                return declared;
+            }
+            if (component == String.class || component == Boolean.class || component == Instant.class) {
+                final Class<?> named = classLookup.findClass(component.getSimpleName());
+                return named == null ? null : Array.newInstance(named, 0).getClass();
+            }
+            return null;
+        }
+        return declared == Boolean.class || declared == String.class || declared == Instant.class ? declared : null;
+    }
+
+    /**
+     * The type of a call of {@code call} on a function of scopeType, as the parser types the call it writes for one; a
+     * Python callable's arguments are checked against the query-scope function named functionName.
+     */
+    private Class<?> functionCallType(final Expression scopeExpr, final Class<?> scopeType, final String functionName,
+            final Class<?>[] argTypes, final Class<?>[][] typeArgs) {
+        final Method call = overloadResolver.resolveMethod(scopeType, "call", argTypes, typeArgs);
+        final Class<?>[] callArgTypes = argTypes.clone();
+        convertArguments(call, callArgTypes, typeArgs);
+        if (PyCallableWrapper.class.isAssignableFrom(scopeType)) {
+            // kept quirk: for obj.m(x) this checks the top-level function named m, if there is one
+            scopeFunctions.lookup(functionName).ifPresent(f -> f.verifyArguments(callArgTypes));
+        }
+        return overloadResolver.inferReturnType(scopeType, scopeExpr, call, callArgTypes, typeArgs);
     }
 
     /**
      * As the parser: the whole dotted name as a class first; else, by the scope's type, an array's length, a nested
-     * class, or a public field. A field of a Python object stays untyped.
+     * class, or a public field. A field of a Python object is a PyObject.
      */
     private void typeFieldAccess(final FieldAccessExpr n) {
         try {
@@ -479,6 +572,8 @@ public final class TypeAttributor {
             return;
         }
         if (scopeType == PyObject.class || PyCallableWrapper.class.isAssignableFrom(scopeType)) {
+            // read through getAttribute
+            n.setData(TYPE, PyObject.class);
             return;
         }
         try {
@@ -575,9 +670,21 @@ public final class TypeAttributor {
         return types;
     }
 
-    // As the parser's parameter conversion, which the return type is inferred from: vectors passed for arrays.
-    private static void convertVectorArguments(final Method method, final Class<?>[] argTypes,
+    /**
+     * As the parser's parameter conversion, which the return type is inferred from: every vector passed to a Python
+     * callable becomes its array, an object vector passed as Object; elsewhere vectors passed for arrays.
+     */
+    private static void convertArguments(final Method method, final Class<?>[] argTypes,
             final Class<?>[][] typeArgs) {
+        if (PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass())) {
+            for (int i = 0; i < argTypes.length; i++) {
+                if (QueryLanguageParser.isTypedVector(argTypes[i])) {
+                    argTypes[i] = ObjectVector.class.isAssignableFrom(argTypes[i])
+                            ? Object.class
+                            : OverloadResolver.convertVector(argTypes[i], typeArgs[i] == null ? null : typeArgs[i][0]);
+                }
+            }
+        }
         final Class<?>[] parameterTypes = method.getParameterTypes();
         final int nParams = parameterTypes.length;
         for (int i = 0; i < (method.isVarArgs() ? nParams - 1 : nParams); i++) {
