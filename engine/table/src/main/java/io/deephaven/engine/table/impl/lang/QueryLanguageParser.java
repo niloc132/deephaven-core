@@ -195,13 +195,22 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     /**
-     * Under verifyAstChanges, when the parse throws and TypeAttributor recorded failures, one of them must be the
-     * parser's exception: the same class and message. Thrown as an AssertionError so a test expecting the parse to fail
-     * cannot catch it.
+     * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit must fail too, with one
+     * of the reported failures' exceptions (the same class and message).
      */
-    private static void checkFailures(final Node root, final Throwable parserError) {
+    private void checkFailures(final Expression root) {
+        final List<Node> reported = TypeAttributor.reportedFailures(root);
+        final Throwable parserError;
+        try {
+            root.accept(typeRecorder, VisitArgs.FULL);
+            throw new FailureMismatch("Type attributor rejects " + root + ", which the parser accepts", null);
+        } catch (FailureMismatch e) {
+            throw e;
+        } catch (Throwable e) {
+            parserError = e;
+        }
         final List<String> recorded = new ArrayList<>();
-        for (final Node n : TypeAttributor.reportedFailures(root)) {
+        for (final Node n : reported) {
             final RuntimeException failure = n.getData(TypeAttributor.FAILURE);
             if (failure.getClass() == parserError.getClass()
                     && Objects.equals(failure.getMessage(), parserError.getMessage())) {
@@ -209,9 +218,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
             recorded.add(n + ": " + failure);
         }
-        if (!recorded.isEmpty()) {
-            throw new AssertionError("Type attributor's failures differ from the parser's error " + parserError
-                    + ":\n    " + String.join("\n    ", recorded), parserError);
+        throw new FailureMismatch("Type attributor's failures differ from the parser's error " + parserError
+                + ":\n    " + String.join("\n    ", recorded), parserError);
+    }
+
+    /** A difference between TypeAttributor's failures and the parser's error; escapes the parse's own handling. */
+    private static final class FailureMismatch extends AssertionError {
+        private FailureMismatch(final String message, final Throwable cause) {
+            super(message, cause);
         }
     }
 
@@ -435,7 +449,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final String inputExpression = expression;
         boolean manifestRecorded = false;
-        Node attributedRoot = null;
 
         // Convert backticks *before* converting single equals!
         // Backticks must be converted first in order to properly identify single-equals signs within
@@ -466,7 +479,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
                     }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
             final List<Node> userNodes = VERIFY_AST_CHANGES ? expr.findAll(Node.class) : null;
-            attributedRoot = VERIFY_AST_CHANGES ? expr : null;
+
+            // an expression the type pass rejects reports every error it found
+            final List<Node> failures = TypeAttributor.reportedFailures(expr);
+            if (!failures.isEmpty()) {
+                if (VERIFY_AST_CHANGES) {
+                    checkFailures(expr);
+                }
+                throw failures.size() == 1
+                        ? failures.get(0).getData(TypeAttributor.FAILURE)
+                        : new ParseFailures(failures.stream().map(n -> n.getData(TypeAttributor.FAILURE))
+                                .collect(Collectors.toList()));
+            }
 
             Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
 
@@ -534,8 +558,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     isConstantValueExpression, shiftedColumnDefinitions, timeConversionResult,
                     formulaMethodInvocations);
         } catch (Throwable e) {
-            if (attributedRoot != null && !(e instanceof ParserVerificationFailure)) {
-                checkFailures(attributedRoot, e);
+            if (e instanceof FailureMismatch) {
+                throw (FailureMismatch) e;
             }
             if (unboxArguments && !manifestRecorded && ParserOutputManifest.enabled()) {
                 recordManifest(inputExpression, "throws=" + e.getClass().getName() + "\nmessage="
@@ -3057,6 +3081,24 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         public ParserResolutionFailure(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /** Several independent errors in one expression, in source order; each is also a suppressed exception. */
+    public static class ParseFailures extends RuntimeException {
+        public ParseFailures(final List<RuntimeException> failures) {
+            super(message(failures));
+            failures.forEach(this::addSuppressed);
+        }
+
+        private static String message(final List<RuntimeException> failures) {
+            final StringBuilder message = new StringBuilder().append(failures.size()).append(" errors:");
+            for (int i = 0; i < failures.size(); i++) {
+                final RuntimeException failure = failures.get(i);
+                message.append('\n').append(i + 1).append(". ").append(failure.getClass().getName()).append(": ")
+                        .append(String.valueOf(failure.getMessage()).replace("\n", "\n   "));
+            }
+            return message.toString();
         }
     }
 

@@ -1922,6 +1922,44 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // Every independent error in an expression is reported, in source order; one error keeps its own message, and a
+    // failed qualified name is one error.
+    @Test
+    public void testReportsEveryError() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        final String two = errors(errorMessage("myString.nope1 + myString.nope2"));
+        if (!two.startsWith("2 errors") || two.indexOf("nope1") < 0 || two.indexOf("nope2") < two.indexOf("nope1")) {
+            mismatches.add("two errors, in order:\n" + two);
+        }
+        final String three = errors(errorMessage("plus(myString.nope1, (char) myIntObj) + myString.nope3"));
+        if (!three.startsWith("3 errors") || three.indexOf("Incompatible types") < three.indexOf("nope1")
+                || three.indexOf("nope3") < three.indexOf("Incompatible types")) {
+            mismatches.add("three errors of two kinds, in order:\n" + three);
+        }
+        final String chain = errorMessage("java.lang.Nope.X");
+        if (chain.contains("errors") || !chain.contains("Field Name : X")) {
+            mismatches.add("one failed qualified name, as one error:\n" + chain);
+        }
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
+    // The error list of a parse error's message, without the header that repeats the expression.
+    private static String errors(final String message) {
+        final int start = message.indexOf("Exception message         : ");
+        return start < 0 ? message : message.substring(start + "Exception message         : ".length());
+    }
+
+    // The parse error's message for an expression that must not parse.
+    private String errorMessage(final String expression) {
+        try {
+            new QueryLanguageParser(expression, packageImports, classImports, staticImports, variables,
+                    variableParameterizedTypes);
+        } catch (QueryLanguageParser.QueryLanguageParseException e) {
+            return e.getMessage();
+        }
+        throw new AssertionError("parsed: " + expression);
+    }
+
     // Each method a formula calls is recorded once, however often it is called or visited.
     @Test
     public void testUsedMethodsRecordedOnce() throws Exception {
