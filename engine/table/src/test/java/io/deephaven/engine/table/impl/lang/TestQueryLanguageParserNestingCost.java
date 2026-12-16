@@ -30,19 +30,20 @@ public class TestQueryLanguageParserNestingCost {
         return expression;
     }
 
-    // Best of three, after one warm-up parse.
+    // Best of nine: parses take milliseconds, so a few can all be slowed by other test JVMs on the machine.
     private static long parseNanos(final String expression) throws Exception {
         long best = Long.MAX_VALUE;
-        for (int run = 0; run < 4; run++) {
+        for (int run = 0; run < 9; run++) {
             final long start = System.nanoTime();
-            new QueryLanguageParser(expression, List.of(Math.class.getPackage()), List.of(Math.class),
-                    List.of(QueryLanguageFunctionUtils.class), Map.of("X", int.class), Map.of());
-            final long elapsed = System.nanoTime() - start;
-            if (run > 0) {
-                best = Math.min(best, elapsed);
-            }
+            parse(expression);
+            best = Math.min(best, System.nanoTime() - start);
         }
         return best;
+    }
+
+    private static void parse(final String expression) throws Exception {
+        new QueryLanguageParser(expression, List.of(Math.class.getPackage()), List.of(Math.class),
+                List.of(QueryLanguageFunctionUtils.class), Map.of("X", int.class), Map.of());
     }
 
     // Typing a node by visiting it, which also rewrote it, doubled the cost per level for calls and unary minus.
@@ -54,6 +55,11 @@ public class TestQueryLanguageParserNestingCost {
                 "binary operator", e -> "(X + " + e + ")",
                 "cast", e -> "(int) (" + e + ")",
                 "conditional", e -> "(X > 0 ? " + e + " : X)");
+        // warm every shape up first, so the first one measured does not also pay for compilation
+        for (final UnaryOperator<String> wrap : shapes.values()) {
+            parse(nest(wrap, SHALLOW));
+            parse(nest(wrap, DEEP));
+        }
         final List<String> exponential = new ArrayList<>();
         for (final Map.Entry<String, UnaryOperator<String>> shape : shapes.entrySet()) {
             final long shallow = parseNanos(nest(shape.getValue(), SHALLOW));
