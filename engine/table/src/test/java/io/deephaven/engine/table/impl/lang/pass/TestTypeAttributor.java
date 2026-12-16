@@ -416,6 +416,28 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
+    // Every independent failure is reported, in source order; a failed chain once, at its top; nothing under a typed
+    // node, nor for a construct only the parser rejects.
+    @Test
+    public void reportedFailures() {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"S.nope + IA.nope", "S.nope | IA.nope"},
+                {"Math.abs(S.nope) + (X > 1 ? S : 1)", "S.nope | X > 1 ? S : 1"},
+                {"(S.nope)", "S.nope"},
+                {"java.lang.Nope.X", "java.lang.Nope.X"},
+                {"java.lang.Integer.MAX_VALUE + 1", ""},
+                {"X + 1", ""},
+                {"X instanceof Integer", ""}}) {
+            final String actual = TypeAttributor.reportedFailures(attribute(c[0])).stream().map(Node::toString)
+                    .collect(Collectors.joining(" | "));
+            if (!actual.equals(c[1])) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
+            }
+        }
+        assertNone(mismatches);
+    }
+
     // As the parser, a creation level has its dimension's type, and none without a dimension.
     @Test
     public void arrayCreationLevels() {

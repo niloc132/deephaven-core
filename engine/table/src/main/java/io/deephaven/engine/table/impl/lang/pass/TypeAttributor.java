@@ -22,6 +22,7 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.PrimitiveType;
 import com.github.javaparser.ast.type.Type;
+import io.deephaven.base.verify.Assert;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.PyCallableWrapper;
 import io.deephaven.util.type.TypeUtils;
@@ -32,6 +33,8 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -46,8 +49,11 @@ public final class TypeAttributor {
     /** A node's static type. */
     public static final DataKey<Class<?>> TYPE = new DataKey<>() {};
 
-    /** Why a covered node could not be typed. */
-    public static final DataKey<String> FAILURE = new DataKey<>() {};
+    /**
+     * Why a covered node could not be typed: the exception the parser throws for it, with the same class and message. A
+     * node that fails because a child did carries the child's exception, or the parser's wrapper of it.
+     */
+    public static final DataKey<RuntimeException> FAILURE = new DataKey<>() {};
 
     /**
      * The method or constructor a call binds to, or the function an operator or cast becomes; for a cast that unboxes
@@ -78,6 +84,31 @@ public final class TypeAttributor {
         this.overloadResolver = overloadResolver;
         this.primitiveScopeVariables = primitiveScopeVariables;
         this.scopeFunctions = scopeFunctions;
+    }
+
+    /**
+     * The failures that make {@code root} invalid, in source order: each the top of a chain of failures (its parent did
+     * not fail), under no typed node. A failure under a typed node, such as the leading segments of a qualified class
+     * name, is not an error.
+     */
+    public static List<Node> reportedFailures(final Node root) {
+        final List<Node> reported = new ArrayList<>();
+        collectFailures(root, reported);
+        return reported;
+    }
+
+    // Pre-order, so source order; a typed node's subtree holds no errors, and a failure's own subtree only its causes.
+    private static void collectFailures(final Node n, final List<Node> reported) {
+        if (n.containsData(TYPE)) {
+            return;
+        }
+        if (n.containsData(FAILURE)) {
+            reported.add(n);
+            return;
+        }
+        for (final Node child : n.getChildNodes()) {
+            collectFailures(child, reported);
+        }
     }
 
     /** Records a {@link #TYPE} or {@link #FAILURE} on every node under {@code root} this pass covers. */
@@ -127,7 +158,7 @@ public final class TypeAttributor {
                 return;
             }
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         if (scope != null) {
@@ -143,7 +174,7 @@ public final class TypeAttributor {
                 }
             }
         }
-        n.setData(FAILURE, "Cannot find class : " + className);
+        n.setData(FAILURE, new QueryLanguageParser.ParserResolutionFailure("Cannot find class : " + className));
     }
 
     private static Class<?> primitiveClass(final PrimitiveType n) {
@@ -184,7 +215,7 @@ public final class TypeAttributor {
             return;
         }
         final Class<?> ret = targetType.getData(TYPE);
-        final String failure = castFailure(n, ret, operand.getData(TYPE));
+        final RuntimeException failure = castFailure(n, ret, operand.getData(TYPE));
         if (failure != null) {
             n.setData(FAILURE, failure);
         } else {
@@ -192,15 +223,15 @@ public final class TypeAttributor {
         }
     }
 
-    // Why a cast of exprType to ret fails, or null when it is allowed; its cast function is recorded on owner unless
-    // owner is null.
-    private String castFailure(final Expression owner, final Class<?> ret, final Class<?> exprType) {
+    // The parser's exception for a cast of exprType to ret, or null when it is allowed; its cast function is recorded
+    // on owner unless owner is null.
+    private RuntimeException castFailure(final Expression owner, final Class<?> ret, final Class<?> exprType) {
         final boolean fromPrimitive = exprType.isPrimitive();
         final boolean fromBoxedType = TypeUtils.isBoxedType(exprType);
         final Class<?> unboxedExprType = !fromBoxedType ? null : TypeUtils.getUnboxedType(exprType);
         final boolean toPrimitive = ret.isPrimitive();
-        final String incompatible =
-                "Incompatible types; " + exprType.getName() + " cannot be converted to " + ret.getName();
+        final RuntimeException incompatible = new QueryLanguageParser.IncompatibleTypesException(
+                "Incompatible types; " + exprType.getName() + " cannot be converted to " + ret.getName());
         boolean isUnboxingAndWidening = false;
         if (toPrimitive) {
             if (fromPrimitive && (ret.equals(boolean.class) ^ exprType.equals(boolean.class))) {
@@ -236,16 +267,12 @@ public final class TypeAttributor {
                 Class<?> argType = exprType;
                 if (isUnboxingAndWidening) {
                     argType = castReturnType(null, unboxedExprType.getSimpleName() + "Cast", exprType);
-                    if (argType != unboxedExprType) {
-                        return "unboxing cast returns " + argType.getName();
-                    }
+                    Assert.equals(argType, "unboxingMethodCallReturnType", unboxedExprType, "unboxedExprType");
                 }
                 final Class<?> castType = castReturnType(owner, castMethodName, argType);
-                if (castType != ret) {
-                    return castMethodName + " returns " + castType.getName();
-                }
+                Assert.equals(castType, "primitiveCastMethodCallReturnType", ret, "ret");
             } catch (RuntimeException e) {
-                return e.getMessage();
+                return e;
             }
         }
         return null;
@@ -284,13 +311,13 @@ public final class TypeAttributor {
             final Class<?> type = op == BinaryExpr.Operator.EQUALS || op == BinaryExpr.Operator.NOT_EQUALS
                     ? equalsType(n, left, right, lhType, rhType)
                     : operatorFunctionType(n, op, left, right, lhType, rhType);
-            if (op == BinaryExpr.Operator.NOT_EQUALS && type != boolean.class) {
-                n.setData(FAILURE, "!= is the negation of an == of type " + type.getName());
-                return;
+            if (op == BinaryExpr.Operator.NOT_EQUALS) {
+                // as the parser's check of the == inside the !(a == b) it writes; an assertion, though input reaches it
+                Assert.equals(type, "ret", boolean.class, "boolean.class");
             }
             n.setData(TYPE, type);
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
         }
     }
 
@@ -327,7 +354,7 @@ public final class TypeAttributor {
     private void typeUnary(final UnaryExpr n) {
         final UnaryExpr.Operator op = n.getOperator();
         if (op != UnaryExpr.Operator.LOGICAL_COMPLEMENT && op != UnaryExpr.Operator.MINUS) {
-            n.setData(FAILURE, "Unary operation (" + op.name() + ") not supported");
+            n.setData(FAILURE, new UnsupportedOperationException("Unary operation (" + op.name() + ") not supported"));
             return;
         }
         final Expression operand = n.getExpression();
@@ -345,7 +372,7 @@ public final class TypeAttributor {
                     new Class<?>[] {unbox ? TypeUtils.getUnboxedType(operandType) : operandType},
                     unbox ? new Class<?>[1][] : overloadResolver.typeArguments(operand)));
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
         }
     }
 
@@ -370,7 +397,7 @@ public final class TypeAttributor {
                 classB = nullConstantType(classA);
             }
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         if (classA == boolean.class && classB == Boolean.class) {
@@ -388,8 +415,8 @@ public final class TypeAttributor {
         } else if (isAssignableFromB) {
             n.setData(TYPE, classB);
         } else {
-            n.setData(FAILURE,
-                    "Incompatible types in condition operation not supported : " + classA + ' ' + classB);
+            n.setData(FAILURE, new QueryLanguageParser.IncompatibleTypesException(
+                    "Incompatible types in condition operation not supported : " + classA + ' ' + classB));
         }
     }
 
@@ -400,7 +427,7 @@ public final class TypeAttributor {
         nameResolver.resolve(constant);
         final NameResolver.Binding binding = constant.getData(NameResolver.BINDING);
         if (binding.kind() == NameResolver.Kind.UNRESOLVED) {
-            throw new IllegalStateException("Cannot find variable or class " + name);
+            throw new QueryLanguageParser.ParserResolutionFailure("Cannot find variable or class " + name);
         }
         return binding.type();
     }
@@ -448,7 +475,7 @@ public final class TypeAttributor {
         try {
             method = overloadResolver.resolveMethod(scopeType, name, argTypes, typeArgs);
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         n.setData(MEMBER, method);
@@ -474,7 +501,7 @@ public final class TypeAttributor {
                     // obj.m(x) is (new <wrapper>(obj.getAttribute("m"))).call(x); every wrapper's call returns Object
                     : functionCallType(null, PyCallableWrapper.class, name, argTypes, callTypeArgs));
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
         }
     }
 
@@ -504,7 +531,8 @@ public final class TypeAttributor {
      */
     private Class<?> declaredReturnCast(final Class<?> declared) {
         if (declared == void.class) {
-            throw new IllegalArgumentException("No cast for a declared return type of void");
+            // as the parser, which names the primitive type of the cast it writes
+            PrimitiveType.Primitive.valueOf("VOID");
         }
         if (declared.isPrimitive()) {
             return declared;
@@ -544,7 +572,8 @@ public final class TypeAttributor {
 
     /**
      * As the parser: the whole dotted name as a class first; else, by the scope's type, an array's length, a nested
-     * class, or a public field. A field of a Python object is a PyObject.
+     * class, or a public field. A field of a Python object is a PyObject. A failure names the expression, the scope,
+     * the scope's type when known, and the field: an unclear scope type has made these errors hard to support.
      */
     private void typeFieldAccess(final FieldAccessExpr n) {
         try {
@@ -554,12 +583,15 @@ public final class TypeAttributor {
                 return;
             }
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         final Expression scope = n.getScope();
         if (scope.containsData(FAILURE)) {
-            n.setData(FAILURE, "Cannot resolve scope " + scope + " of " + n + ": " + scope.getData(FAILURE));
+            n.setData(FAILURE, new QueryLanguageParser.ParserResolutionFailure("Cannot resolve scope." +
+                    "\n    Expression : " + n +
+                    "\n    Scope      : " + scope +
+                    "\n    Field Name : " + n.getNameAsString(), scope.getData(FAILURE)));
             return;
         }
         if (!scope.containsData(TYPE)) {
@@ -584,7 +616,11 @@ public final class TypeAttributor {
         try {
             n.setData(TYPE, scopeType.getField(fieldName).getType());
         } catch (NoSuchFieldException e) {
-            n.setData(FAILURE, "Cannot resolve field name " + fieldName + " of " + scopeType.getCanonicalName());
+            n.setData(FAILURE, new QueryLanguageParser.ParserResolutionFailure("Cannot resolve field name." +
+                    "\n    Expression : " + n +
+                    "\n    Scope      : " + scope +
+                    "\n    Scope Type : " + scopeType.getCanonicalName() +
+                    "\n    Field Name : " + fieldName, e));
         }
     }
 
@@ -592,7 +628,7 @@ public final class TypeAttributor {
     private void typeArrayAccess(final ArrayAccessExpr n) {
         final Expression array = n.getName();
         if (array.isLiteralExpr()) {
-            n.setData(FAILURE, "Invalid expression: indexing into literal value");
+            n.setData(FAILURE, new IllegalStateException("Invalid expression: indexing into literal value"));
             return;
         }
         if (!array.containsData(TYPE)) {
@@ -636,11 +672,12 @@ public final class TypeAttributor {
     // A constructor call has its class. As the parser, an anonymous class body or an outer instance fails.
     private void typeObjectCreation(final ObjectCreationExpr n) {
         if (n.getAnonymousClassBody().isPresent()) {
-            n.setData(FAILURE, "Anonymous classes are not supported: " + n);
+            n.setData(FAILURE, new UnsupportedOperationException("Anonymous classes are not supported: " + n));
             return;
         }
         if (n.getScope().isPresent()) {
-            n.setData(FAILURE, "Creating an inner class instance from an outer instance is not supported: " + n);
+            n.setData(FAILURE, new UnsupportedOperationException(
+                    "Creating an inner class instance from an outer instance is not supported: " + n));
             return;
         }
         final Type type = n.getType();
@@ -657,7 +694,7 @@ public final class TypeAttributor {
             n.setData(MEMBER, overloadResolver.resolveConstructor(type.getData(TYPE), argTypes,
                     overloadResolver.typeArguments(args)));
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         n.setData(TYPE, type.getData(TYPE));
@@ -737,7 +774,7 @@ public final class TypeAttributor {
                 QueryLanguageParser.integerLiteralRadix(value.substring(0, value.length() - 1));
                 n.setData(TYPE, long.class);
             } catch (RuntimeException e) {
-                n.setData(FAILURE, e.getMessage());
+                n.setData(FAILURE, e);
             }
         } else if (n.isDoubleLiteralExpr()) {
             final String value = n.asDoubleLiteralExpr().getValue();
@@ -785,7 +822,9 @@ public final class TypeAttributor {
         }
         final NameResolver.Binding binding = n.getData(NameResolver.BINDING);
         if (binding.kind() == NameResolver.Kind.UNRESOLVED) {
-            n.setData(FAILURE, "Cannot find variable or class " + n.getNameAsString());
+            n.setData(FAILURE,
+                    new QueryLanguageParser.ParserResolutionFailure(
+                            "Cannot find variable or class " + n.getNameAsString()));
         } else {
             n.setData(TYPE, binding.type());
         }
@@ -797,7 +836,7 @@ public final class TypeAttributor {
         try {
             value = QueryLanguageParser.parseIntegerLiteral(n.getValue());
         } catch (RuntimeException e) {
-            n.setData(FAILURE, e.getMessage());
+            n.setData(FAILURE, e);
             return;
         }
         n.setData(TYPE, value < Integer.MIN_VALUE || value > Integer.MAX_VALUE ? long.class : int.class);

@@ -194,6 +194,27 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
+    /**
+     * Under verifyAstChanges, when the parse throws and TypeAttributor recorded failures, one of them must be the
+     * parser's exception: the same class and message. Thrown as an AssertionError so a test expecting the parse to fail
+     * cannot catch it.
+     */
+    private static void checkFailures(final Node root, final Throwable parserError) {
+        final List<String> recorded = new ArrayList<>();
+        for (final Node n : TypeAttributor.reportedFailures(root)) {
+            final RuntimeException failure = n.getData(TypeAttributor.FAILURE);
+            if (failure.getClass() == parserError.getClass()
+                    && Objects.equals(failure.getMessage(), parserError.getMessage())) {
+                return;
+            }
+            recorded.add(n + ": " + failure);
+        }
+        if (!recorded.isEmpty()) {
+            throw new AssertionError("Type attributor's failures differ from the parser's error " + parserError
+                    + ":\n    " + String.join("\n    ", recorded), parserError);
+        }
+    }
+
     /** The method or constructor the parser chose for a node the user wrote, recorded under verifyAstChanges. */
     private static final DataKey<Executable> CHOSEN_MEMBER = new DataKey<>() {};
 
@@ -414,6 +435,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final String inputExpression = expression;
         boolean manifestRecorded = false;
+        Node attributedRoot = null;
 
         // Convert backticks *before* converting single equals!
         // Backticks must be converted first in order to properly identify single-equals signs within
@@ -444,6 +466,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
                     }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
             final List<Node> userNodes = VERIFY_AST_CHANGES ? expr.findAll(Node.class) : null;
+            attributedRoot = VERIFY_AST_CHANGES ? expr : null;
 
             Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
 
@@ -511,6 +534,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     isConstantValueExpression, shiftedColumnDefinitions, timeConversionResult,
                     formulaMethodInvocations);
         } catch (Throwable e) {
+            if (attributedRoot != null && !(e instanceof ParserVerificationFailure)) {
+                checkFailures(attributedRoot, e);
+            }
             if (unboxArguments && !manifestRecorded && ParserOutputManifest.enabled()) {
                 recordManifest(inputExpression, "throws=" + e.getClass().getName() + "\nmessage="
                         + ParserOutputManifest.withoutStackFrames(String.valueOf(e.getMessage())));
@@ -3034,7 +3060,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    private static class IncompatibleTypesException extends RuntimeException {
+    public static class IncompatibleTypesException extends RuntimeException {
         public IncompatibleTypesException(String message) {
             super(message);
         }
