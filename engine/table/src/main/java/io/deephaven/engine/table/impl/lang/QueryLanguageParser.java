@@ -432,23 +432,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
             bindCreatedNames(expr);
 
-            // TypeAttributor runs in the shadow of the visit until it covers the language: types for checkTypes
-            final List<Node> userNodes;
-            if (VERIFY_AST_CHANGES) {
-                final Set<String> primitiveScopeVariables = new HashSet<>();
-                for (final String name : this.queryScopeVariables.keySet()) {
-                    final Class<?> declared = variables.get(name);
-                    if (declared != null && declared.isPrimitive() && !this.columnVariables.contains(name)) {
-                        primitiveScopeVariables.add(name);
-                    }
+            // TypeAttributor types the expression as written; the visit reads those types instead of type-only visits
+            final Set<String> primitiveScopeVariables = new HashSet<>();
+            for (final String name : this.queryScopeVariables.keySet()) {
+                final Class<?> declared = variables.get(name);
+                if (declared != null && declared.isPrimitive() && !this.columnVariables.contains(name)) {
+                    primitiveScopeVariables.add(name);
                 }
-                new TypeAttributor(nameResolver, classLookup,
-                        new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
-                        }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
-                userNodes = expr.findAll(Node.class);
-            } else {
-                userNodes = null;
             }
+            new TypeAttributor(nameResolver, classLookup,
+                    new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
+                    }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
+            final List<Node> userNodes = VERIFY_AST_CHANGES ? expr.findAll(Node.class) : null;
 
             Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
 
@@ -675,7 +670,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     private Class<?>[] visitArguments(Expression[] arguments, VisitArgs args) {
         ArrayList<Class<?>> types = new ArrayList<>();
         for (final Expression argument : arguments) {
-            types.add(argument.accept(typeRecorder, args.cloneWithCastingContext(null)));
+            types.add(args.isFullVisit()
+                    ? argument.accept(typeRecorder, args.cloneWithCastingContext(null))
+                    : typeOnly(argument));
         }
         return types.toArray(new Class[0]);
     }
@@ -779,10 +776,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private Class<?> getTypeWithCaching(Node n) {
         if (!cachedTypes.containsKey(n)) {
-            Class<?> r = n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
+            Class<?> r = typeOnly(n);
             cachedTypes.putIfAbsent(n, r);
         }
         return cachedTypes.get(n);
+    }
+
+    // A node's type without a full visit: TypeAttributor's, else a type-only visit, which may rewrite the node.
+    private Class<?> typeOnly(final Node n) {
+        if (n.containsData(TypeAttributor.TYPE)) {
+            return n.getData(TypeAttributor.TYPE);
+        }
+        return n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
     }
 
     public static String getOperatorSymbol(BinaryExpr.Operator op) {
@@ -1068,7 +1073,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw new IllegalStateException("Invalid expression: indexing into literal value");
         }
 
-        Class<?> type = n.getName().accept(typeRecorder, VisitArgs.TYPE_ONLY);
+        Class<?> type = typeOnly(n.getName());
 
         if (type.isArray()) {
             n.getName().accept(typeRecorder, args);
@@ -1229,12 +1234,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     @Override
     public Class<?> visit(CastExpr n, VisitArgs args) {
         // resolve the target type:
-        final Class<?> ret = n.getType().accept(typeRecorder, VisitArgs.TYPE_ONLY);
+        final Class<?> ret = typeOnly(n.getType());
         final String targetTypeSimpleName = ret.getSimpleName();
         final Expression origExprToCast = n.getExpression();
 
         // retrieve the expression's type
-        final Class<?> exprType = origExprToCast.accept(typeRecorder, VisitArgs.TYPE_ONLY);
+        final Class<?> exprType = typeOnly(origExprToCast);
 
         final boolean fromPrimitive = exprType.isPrimitive();
         final boolean fromBoxedType = TypeUtils.isBoxedType(exprType);
@@ -1336,7 +1341,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 n.setExpression(unboxingCastExpr);
                 origExprToCast.setParentNode(unboxingCastExpr);
 
-                Class<?> unboxingMethodCallReturnType = unboxingCastExpr.accept(typeRecorder, VisitArgs.TYPE_ONLY);
+                Class<?> unboxingMethodCallReturnType = typeOnly(unboxingCastExpr);
                 Assert.equals(unboxingMethodCallReturnType, "unboxingMethodCallReturnType", unboxedExprType,
                         "unboxedExprType"); // verify type is as expected
             }
@@ -1564,11 +1569,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             n.setThenExpr(
                     bindCreatedNames(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
                             .getSimpleName().toUpperCase())));
-            classA = n.getThenExpr().accept(typeRecorder, VisitArgs.TYPE_ONLY);
+            classA = typeOnly(n.getThenExpr());
         } else if (classB == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classA) != null) {
             n.setElseExpr(bindCreatedNames(
                     new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase())));
-            classB = n.getElseExpr().accept(typeRecorder, VisitArgs.TYPE_ONLY);
+            classB = typeOnly(n.getElseExpr());
         }
 
         if (classA == boolean.class && classB == Boolean.class) {
@@ -1706,9 +1711,15 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
 
             // replace the field access with the getAttribute() call
-            // we do not need to visit() (since we already visited the scope)
+            // we do not need to visit() (since we already visited the scope), but record the call for the formula
+            // validator, as a visit would
             final MethodCallExpr pyGetAttributeMethodCall =
                     new MethodCallExpr(n.getScope(), GET_ATTRIBUTE_METHOD_NAME, getAttributeArgs);
+            final Class<?>[] getAttributeTypes = getAttributeArgs.size() == 1
+                    ? new Class<?>[] {String.class}
+                    : new Class<?>[] {String.class, Class.class};
+            formulaMethodInvocations.add(overloadResolver.resolveMethod(scopeType, GET_ATTRIBUTE_METHOD_NAME,
+                    getAttributeTypes, new Class<?>[getAttributeTypes.length][]));
             replaceChildExpression(
                     n.getParentNode().orElseThrow(),
                     n,
@@ -1882,10 +1893,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         if (n.getScope().filter(sc -> sc instanceof CastExpr).isPresent()) {
             // resolving a cast may rewrite it into a method call; a cast that remains binds less tightly than member
-            // access, so as a scope it needs parentheses
+            // access, so as a scope it needs parentheses. A cast TypeAttributor recorded a cast function for becomes
+            // that function's call when it is visited.
             getTypeWithCaching(n.getScope().get());
             final Expression scope = n.getScope().get();
-            if (scope instanceof CastExpr) {
+            if (scope instanceof CastExpr && !scope.containsData(TypeAttributor.MEMBER)) {
                 final EnclosedExpr enclosedScope = new EnclosedExpr(scope);
                 n.setScope(enclosedScope);
                 scope.setParentNode(enclosedScope);

@@ -30,6 +30,7 @@ import org.junit.Rule;
 import org.junit.Test;
 
 import java.awt.*;
+import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
 import java.util.*;
@@ -1919,6 +1920,38 @@ public class TestQueryLanguageParser {
                 }
             }
         }
+    }
+
+    // Each method a formula calls is recorded once, however often it is called or visited.
+    @Test
+    public void testUsedMethodsRecordedOnce() throws Exception {
+        final List<String> duplicated = new ArrayList<>();
+        for (final String expression : List.of("abs(-0.0)", "plus(myInt, 1) + plus(myInt, 2)",
+                "myString.length() + myString.length()", "(int) myPyObject.myField", "(long) myIntObj")) {
+            final Collection<Method> methods = new QueryLanguageParser(expression, packageImports, classImports,
+                    staticImports, variables, variableParameterizedTypes).getResult().formulaMethodInvocations()
+                    .getUsedMethods();
+            if (new HashSet<>(methods).size() != methods.size()) {
+                duplicated.add(expression + ": " + methods);
+            }
+        }
+        assertTrue("methods recorded more than once:\n" + String.join("\n", duplicated), duplicated.isEmpty());
+    }
+
+    // A Python attribute read is a getAttribute call, recorded for the formula validator wherever it appears.
+    @Test
+    public void testPythonFieldReadRecordsGetAttribute() throws Exception {
+        final List<String> missing = new ArrayList<>();
+        for (final String expression : List.of("myPyObject.myField", "myPyCallable.FIELD", "(int) myPyObject.myField",
+                "(int) myPyCallable.FIELD", "isNull(myPyObject.myField)")) {
+            final Collection<Method> methods = new QueryLanguageParser(expression, packageImports, classImports,
+                    staticImports, variables, variableParameterizedTypes).getResult().formulaMethodInvocations()
+                    .getUsedMethods();
+            if (methods.stream().noneMatch(m -> m.getName().equals("getAttribute"))) {
+                missing.add(expression + ": " + methods);
+            }
+        }
+        assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
     // An implicit Python call is cast to the return type its signature declares, a boolean array becoming Boolean[].

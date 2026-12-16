@@ -92,7 +92,7 @@ public class TestQueryLanguageParserAmbiguousOverloads {
         final QueryLanguageParser.Result result = new QueryLanguageParser("Amb.g((Comparable) y)",
                 Set.of(Package.getPackage("java.lang")), Set.of(Amb.class), Set.of(),
                 Map.of("y", Integer.class), Map.of()).getResult();
-        assertEquals(List.of(Amb.class.getMethod("g", Comparable.class)),
+        assertEquals(Set.of(Amb.class.getMethod("g", Comparable.class)),
                 result.formulaMethodInvocations().getUsedMethods());
 
         ExecutionContext.getContext().getQueryLibrary().importClass(Amb.class);

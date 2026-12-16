@@ -5,26 +5,26 @@ package io.deephaven.engine.table.impl.lang;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
- * A set of methods that were used by a formula column.
+ * The methods and constructors a formula calls, each once, in the order the parser first binds them.
  *
  * <p>
  * <b>Note: this class is not part of the public Deephaven API, and may change without notice.</b>
  * </p>
  */
 public class FormulaMethodInvocations {
-    private final List<Method> usedMethods = new ArrayList<>();
-    private final List<Constructor<?>> usedConstructors = new ArrayList<>();
+    private final Set<Method> usedMethods = new LinkedHashSet<>();
+    private final Set<Constructor<?>> usedConstructors = new LinkedHashSet<>();
     private boolean usedImplicitCalls = false;
 
-    public List<Method> getUsedMethods() {
+    public Set<Method> getUsedMethods() {
         return usedMethods;
     }
 
-    public List<Constructor<?>> getUsedConstructors() {
+    public Set<Constructor<?>> getUsedConstructors() {
         return usedConstructors;
     }
 
