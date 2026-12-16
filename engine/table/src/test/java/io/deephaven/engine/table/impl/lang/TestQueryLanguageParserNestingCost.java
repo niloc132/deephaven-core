@@ -3,7 +3,6 @@
 //
 package io.deephaven.engine.table.impl.lang;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -46,9 +45,7 @@ public class TestQueryLanguageParserNestingCost {
         return best;
     }
 
-    // TODO BEFORE MERGE: enable once each node is typed once; today a call types its arguments and then prints them,
-    // and a unary minus types its operand and then visits the negate() call that replaced it, so each level doubles.
-    @Ignore("parse time doubles with each level of nested calls or unary minus")
+    // Typing a node by visiting it, which also rewrote it, doubled the cost per level for calls and unary minus.
     @Test
     public void parseTimeIsNotExponentialInNesting() throws Exception {
         final Map<String, UnaryOperator<String>> shapes = Map.of(
