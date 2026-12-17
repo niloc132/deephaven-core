@@ -87,12 +87,30 @@ public class FormulaGeneratedNameCollisionTest extends FormulaBackendTestBase {
             } catch (final RuntimeException failure) {
                 if (!colliding.contains(name)) {
                     mismatches.add(e + ": threw " + failure);
-                } else {
+                } else if (!isJava25CompletionFailure(failure)) {
                     assertCause(e, failure, UncheckedDeephavenException.class, "Error Compiling");
                 }
             }
         }
         return mismatches;
+    }
+
+    /**
+     * A javac 25 bug, irrelevant once formulas no longer compile with javac: for some of these collisions javac 25
+     * throws {@code Symbol$CompletionFailure} out of {@code JavacTask.call()} instead of reporting an error, and that
+     * exception's {@code getMessage()} throws (its diagnostic is null). The formula still fails to compile, which is
+     * what this test pins, so on Java 25 that failure counts; its message is never read.
+     */
+    private static boolean isJava25CompletionFailure(final Throwable failure) {
+        if (Runtime.version().feature() != 25) {
+            return false;
+        }
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t.getClass().getName().equals("com.sun.tools.javac.code.Symbol$CompletionFailure")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Test
