@@ -755,7 +755,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         ArrayList<Class<?>> types = new ArrayList<>();
         for (final Expression argument : arguments) {
             types.add(args.isFullVisit()
-                    ? argument.accept(typeRecorder, args.cloneWithCastingContext(null))
+                    ? argument.accept(typeRecorder, args)
                     : typeOnly(argument));
         }
         return types.toArray(new Class[0]);
@@ -1756,10 +1756,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // 'scope' was a class, and we found it
         } else { // 'scope' was *not* a class; call accept() on it to find its type.
             try {
-                // The incoming VisitArgs might have a "casting context", meaning that it wants us to cast to
-                // the proper type at the end. But we have a scope, and that scope needs to be evaluated in
-                // a non-casting context. So we provide that here.
-                scopeType = scopeExpr.accept(typeRecorder, args.cloneWithCastingContext(null));
+                scopeType = scopeExpr.accept(typeRecorder, args);
             } catch (RuntimeException e) {
                 throw new ParserResolutionFailure("Cannot resolve scope." +
                         "\n    Expression : " + exprString +
@@ -1806,27 +1803,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final NodeList<Expression> getAttributeArgs = new NodeList<>();
             getAttributeArgs.add(new StringLiteralExpr(n.getNameAsString()));
 
-            if (args.pythonCastContext != null) {
-                // The to-be-cast expr is a Python object field accessor
-                final ClassExpr targetType =
-                        new ClassExpr(
-                                StaticJavaParser.parseClassOrInterfaceType(args.pythonCastContext.getSimpleName()));
-                getAttributeArgs.add(targetType);
-
-                // Let's advertise to the caller the cast context type
-                ret = args.pythonCastContext;
-            }
-
             // replace the field access with the getAttribute() call
             // we do not need to visit() (since we already visited the scope), but record the call for the formula
             // validator, as a visit would
             final MethodCallExpr pyGetAttributeMethodCall =
                     new MethodCallExpr(n.getScope(), GET_ATTRIBUTE_METHOD_NAME, getAttributeArgs);
-            final Class<?>[] getAttributeTypes = getAttributeArgs.size() == 1
-                    ? new Class<?>[] {String.class}
-                    : new Class<?>[] {String.class, Class.class};
             formulaMethodInvocations.add(overloadResolver.resolveMethod(scopeType, GET_ATTRIBUTE_METHOD_NAME,
-                    getAttributeTypes, new Class<?>[getAttributeTypes.length][]));
+                    new Class<?>[] {String.class}, new Class<?>[1][]));
             replaceChildExpression(
                     n.getParentNode().orElseThrow(),
                     n,
@@ -2965,20 +2948,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     public static class VisitArgs {
         /** A visit that only needs the node's type; some rewrites wait for the full visit. */
-        public static final VisitArgs TYPE_ONLY = new VisitArgs(false, null);
+        public static final VisitArgs TYPE_ONLY = new VisitArgs(false);
         /** A visit that also makes the rewrites a type-only visit skips. */
-        public static final VisitArgs FULL = new VisitArgs(true, null);
-
-        public VisitArgs cloneWithCastingContext(Class<?> pythonCastContext) {
-            return new VisitArgs(fullVisit, pythonCastContext);
-        }
+        public static final VisitArgs FULL = new VisitArgs(true);
 
         private final boolean fullVisit;
-        private final Class<?> pythonCastContext;
 
-        private VisitArgs(boolean fullVisit, Class<?> pythonCastContext) {
+        private VisitArgs(boolean fullVisit) {
             this.fullVisit = fullVisit;
-            this.pythonCastContext = pythonCastContext;
         }
 
         public boolean isFullVisit() {
