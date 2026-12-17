@@ -3129,7 +3129,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     /** Several independent errors in one expression, in source order; each is also a suppressed exception. */
     public static class ParseFailures extends RuntimeException {
-        public ParseFailures(final List<RuntimeException> failures) {
+        ParseFailures(final List<RuntimeException> failures) {
             super(message(failures));
             failures.forEach(this::addSuppressed);
         }
