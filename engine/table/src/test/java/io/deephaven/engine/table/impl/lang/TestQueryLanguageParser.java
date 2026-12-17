@@ -1937,6 +1937,21 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
     }
 
+    // A field error names its scope as the user wrote it, not as generated Java (plus(...), intCast(...)).
+    @Test
+    public void testFieldErrorNamesScopeAsWritten() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"(myInt + 1).nope", "Scope      : (myInt + 1)\n"},
+                {"((int) myIntObj).nope", "Scope      : ((int) myIntObj)\n"}}) {
+            final String message = errors(errorMessage(c[0]));
+            if (!message.contains(c[1])) {
+                mismatches.add(c[0] + ": expected \"" + c[1].trim() + "\" in:\n" + message);
+            }
+        }
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
     // Every independent error in an expression is reported, in source order, including one under an array index; one
     // error keeps its own message, and a failed qualified name is one error.
     @Test

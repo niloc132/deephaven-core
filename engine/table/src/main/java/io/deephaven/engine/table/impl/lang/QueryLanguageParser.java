@@ -198,7 +198,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit, typing nodes by
      * visiting them as it did before TypeAttributor, must fail too, with one of the reported failures' exceptions (the
      * same class and message), or a cause the parser wrapped in "Cannot resolve scope", which TypeAttributor reports
-     * bare.
+     * bare. A field error's Scope line may differ: the parser prints the scope rewritten, TypeAttributor as written.
      * <p>
      * Only the failure matching the parser's first error is compared; the parser stops there, so a spurious failure
      * reported beside a real one goes unchecked (open item 38 of DH-24517: re-parse each further failure on its own).
@@ -231,7 +231,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         for (final Node n : reported) {
             final RuntimeException failure = n.getData(TypeAttributor.FAILURE);
             for (final Throwable e : parserErrors) {
-                if (failure.getClass() == e.getClass() && Objects.equals(failure.getMessage(), e.getMessage())) {
+                if (failure.getClass() == e.getClass()
+                        && Objects.equals(withoutScopeLine(failure.getMessage()), withoutScopeLine(e.getMessage()))) {
                     return;
                 }
             }
@@ -239,6 +240,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
         throw new FailureMismatch("Type attributor's failures differ from the parser's error " + parserError
                 + ":\n    " + String.join("\n    ", recorded), parserError);
+    }
+
+    // A field or scope error's message without its Scope line, which the parser prints rewritten (plus(a, b)) and
+    // TypeAttributor as written (a + b).
+    private static String withoutScopeLine(final String message) {
+        return message == null ? null : message.replaceAll("\n    Scope      : [^\n]*", "");
     }
 
     /** A difference between TypeAttributor's failures and the parser's error; escapes the parse's own handling. */
