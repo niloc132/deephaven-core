@@ -1992,6 +1992,41 @@ public class TestQueryLanguageParser {
         assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
+    // A vectorized Python function's result cannot be cast; the error names the user's cast.
+    @Test
+    public void testVectorizedPythonCallCannotBeCast() throws Exception {
+        final PyCallableWrapper vectorized = new PyCallableWrapperDummyImpl(List.of(int.class, int.class)) {
+            @Override
+            public Signature getSignature() {
+                return new Signature(List.of(new Parameter("x", Set.of(int.class)),
+                        new Parameter("y", Set.of(int.class))), int.class);
+            }
+
+            @Override
+            public boolean isVectorized() {
+                return true;
+            }
+
+            @Override
+            public boolean isVectorizableReturnType() {
+                return true;
+            }
+        };
+        variables.put("myVectorized", PyCallableWrapper.class);
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myVectorized", vectorized);
+            final String expected = "The return values of Python vectorized functions can't be cast: "
+                    + "(float) myVectorized.call(myInt, myInt)";
+            try {
+                check("(float) myVectorized(myInt, myInt)", "", float.class, new String[] {});
+                fail("parsed a cast of a vectorized call");
+            } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                assertTrue("expected \"" + expected + "\" in:\n" + e.getMessage(), e.getMessage().contains(expected));
+            }
+        }
+    }
+
     // An implicit Python call is cast to the return type its signature declares, a boolean array becoming Boolean[].
     @Test
     public void testImplicitPythonCallDeclaredReturnType() throws Exception {

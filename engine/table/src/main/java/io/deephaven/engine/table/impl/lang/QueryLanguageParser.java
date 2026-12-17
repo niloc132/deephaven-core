@@ -1418,6 +1418,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr primitiveCastExpr = new MethodCallExpr(castMethodName, finalExprToCast);
             rewrittenFrom(primitiveCastExpr, n);
+            primitiveCastExpr.setData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR, n);
             if (ret.equals(unboxedExprType)) {
                 // tell parser not to rewrite this method call (only needed when unboxing)
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
@@ -2330,12 +2331,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             n1 = n1.getParentNode().orElseThrow();
             Class<?> cls = n1.getClass();
 
-            if (cls == CastExpr.class) {
+            // a cast the parser has already turned into a cast function call is still a cast here
+            final CastExpr castReplaced = n1.containsData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR)
+                    ? n1.getData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR)
+                    : null;
+            if (cls == CastExpr.class || castReplaced != null) {
                 if (!autoCastChecked && n.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).isCasted()) {
                     autoCastChecked = true;
                 } else {
                     throw new PythonCallVectorizationFailure(
-                            "The return values of Python vectorized functions can't be cast: " + n1);
+                            "The return values of Python vectorized functions can't be cast: " + (castReplaced == null
+                                    ? n1
+                                    : "(" + castReplaced.getType() + ") " + ((MethodCallExpr) n1).getArgument(0)));
                 }
             } else if (cls == MethodCallExpr.class) {
                 String methodName = ((MethodCallExpr) n1).getNameAsString();
@@ -2976,6 +2983,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
          * with {@code "myPyMethod"} as its {@link PyCallableDetails#pythonMethodName}.
          */
         private static final DataKey<PyCallableDetails> PY_CALLABLE_DETAILS = new DataKey<>() {};
+
+        /** On a cast function call such as {@code floatCast(x)}, the cast it replaced; still a cast for checks. */
+        private static final DataKey<CastExpr> CAST_FUNCTION_FOR = new DataKey<>() {};
     }
 
     /**
