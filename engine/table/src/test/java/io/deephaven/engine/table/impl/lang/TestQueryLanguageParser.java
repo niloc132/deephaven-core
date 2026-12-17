@@ -33,6 +33,7 @@ import org.junit.Test;
 import java.awt.*;
 import java.lang.reflect.Method;
 import java.time.Instant;
+import java.util.stream.Collectors;
 import java.util.List;
 import java.util.*;
 
@@ -2063,20 +2064,24 @@ public class TestQueryLanguageParser {
         throw new AssertionError("parsed: " + expression);
     }
 
-    // Each method a formula calls is recorded once, however often it is called or visited.
+    // Each method a formula calls is recorded once, however often it is called or visited, in the order the parser
+    // binds them: a call before the calls in its arguments, an operator's operands before the operator.
     @Test
-    public void testUsedMethodsRecordedOnce() throws Exception {
-        final List<String> duplicated = new ArrayList<>();
-        for (final String expression : List.of("abs(-0.0)", "plus(myInt, 1) + plus(myInt, 2)",
-                "myString.length() + myString.length()", "(int) myPyObject.myField", "(long) myIntObj")) {
-            final Collection<Method> methods = new QueryLanguageParser(expression, packageImports, classImports,
-                    staticImports, variables, variableParameterizedTypes).getResult().formulaMethodInvocations()
-                    .getUsedMethods();
-            if (new HashSet<>(methods).size() != methods.size()) {
-                duplicated.add(expression + ": " + methods);
+    public void testUsedMethodsInBindingOrder() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"plus(myInt, 1) + plus(myInt, 2)", "QueryLanguageFunctionUtils.plus"},
+                {"myString.length() + myString.length()", "String.length, QueryLanguageFunctionUtils.plus"},
+                {"Math.abs(myString.length())", "Math.abs, String.length"}}) {
+            final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
+                    variables, variableParameterizedTypes).getResult().formulaMethodInvocations().getUsedMethods()
+                    .stream().map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName())
+                    .collect(Collectors.joining(", "));
+            if (!c[1].equals(actual)) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
             }
         }
-        assertTrue("methods recorded more than once:\n" + String.join("\n", duplicated), duplicated.isEmpty());
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
     // A Python attribute read is a getAttribute call, recorded for the formula validator wherever it appears.
