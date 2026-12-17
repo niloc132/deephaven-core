@@ -2162,15 +2162,30 @@ public class TestQueryLanguageParser {
         try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
             ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
             ExecutionContext.getContext().getQueryScope().putParam("myVectorized", vectorized);
-            final String expected = "The return values of Python vectorized functions can't be cast: "
-                    + "(float) myVectorized.call(myInt, myInt)";
-            try {
-                check("(float) myVectorized(myInt, myInt)", "", float.class, new String[] {});
-                fail("parsed a cast of a vectorized call");
-            } catch (QueryLanguageParser.QueryLanguageParseException e) {
-                assertTrue("expected \"" + expected + "\" in:\n" + e.getMessage(), e.getMessage().contains(expected));
+            // casts that become cast functions (float, long) and one that stays a cast (Object)
+            final List<String> mismatches = new ArrayList<>();
+            for (final String cast : List.of("float", "long", "Object")) {
+                final String expected = "The return values of Python vectorized functions can't be cast: "
+                        + "(" + cast + ") myVectorized.call(myInt, myInt)";
+                try {
+                    check("(" + cast + ") myVectorized(myInt, myInt)", "", Object.class, new String[] {});
+                    mismatches.add(cast + ": parsed a cast of a vectorized call");
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    if (!e.getMessage().contains(expected)) {
+                        mismatches.add(cast + ": expected \"" + expected + "\" in:\n" + e.getMessage());
+                    }
+                }
             }
+            assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
         }
+    }
+
+    // A cast to a nested generic class prints its type arguments (the printer writes a cast's type as written).
+    @Test
+    public void testNestedGenericCastPrintsTypeArguments() throws Exception {
+        check("(java.util.AbstractMap.SimpleEntry<String, Integer>) myObject",
+                "(java.util.AbstractMap.SimpleEntry<String, Integer>) myObject",
+                java.util.AbstractMap.SimpleEntry.class, new String[] {"myObject"});
     }
 
     // An implicit Python call is cast to the return type its signature declares, a boolean array becoming Boolean[].
