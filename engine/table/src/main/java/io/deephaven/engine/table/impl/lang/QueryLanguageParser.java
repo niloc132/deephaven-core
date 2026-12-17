@@ -197,7 +197,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     /**
      * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit, typing nodes by
      * visiting them as it did before TypeAttributor, must fail too, with one of the reported failures' exceptions (the
-     * same class and message).
+     * same class and message), or a cause the parser wrapped in "Cannot resolve scope", which TypeAttributor reports
+     * bare.
      * <p>
      * Only the failure matching the parser's first error is compared; the parser stops there, so a spurious failure
      * reported beside a real one goes unchecked (open item 38 of DH-24517: re-parse each further failure on its own).
@@ -216,12 +217,23 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         } finally {
             ignoreRecordedTypes = false;
         }
+        // the parser wraps an error inside a field access's scope in "Cannot resolve scope"; TypeAttributor reports the
+        // error itself, so a cause under those wrappers also matches
+        final List<Throwable> parserErrors = new ArrayList<>();
+        for (Throwable e = parserError; e != null; e = e.getCause()) {
+            parserErrors.add(e);
+            if (!(e instanceof ParserResolutionFailure)
+                    || !String.valueOf(e.getMessage()).startsWith("Cannot resolve scope.")) {
+                break;
+            }
+        }
         final List<String> recorded = new ArrayList<>();
         for (final Node n : reported) {
             final RuntimeException failure = n.getData(TypeAttributor.FAILURE);
-            if (failure.getClass() == parserError.getClass()
-                    && Objects.equals(failure.getMessage(), parserError.getMessage())) {
-                return;
+            for (final Throwable e : parserErrors) {
+                if (failure.getClass() == e.getClass() && Objects.equals(failure.getMessage(), e.getMessage())) {
+                    return;
+                }
             }
             recorded.add(n + ": " + failure);
         }

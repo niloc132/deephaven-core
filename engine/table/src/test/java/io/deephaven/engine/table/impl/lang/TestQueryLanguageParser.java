@@ -1922,6 +1922,21 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // An error inside a field access's scope is reported as itself, not as "Cannot resolve scope" around it, whose
+    // message never said what was wrong.
+    @Test
+    public void testScopeErrorReportedDirectly() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String expression : List.of("(myString.nope).x", "myString.nope.length().x")) {
+            final String message = errors(errorMessage(expression));
+            if (message.contains("Cannot resolve scope") || !message.contains("Cannot resolve field name.")
+                    || !message.contains("Expression : myString.nope\n")) {
+                mismatches.add(expression + ":\n" + message);
+            }
+        }
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
     // Every independent error in an expression is reported, in source order, including one under an array index; one
     // error keeps its own message, and a failed qualified name is one error.
     @Test
