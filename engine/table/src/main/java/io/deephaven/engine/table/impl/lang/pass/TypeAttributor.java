@@ -145,6 +145,18 @@ public final class TypeAttributor {
             }
         } else if (n.isClassOrInterfaceType()) {
             typeClassName(n.asClassOrInterfaceType());
+        } else if (n.isIntersectionType()) {
+            // the first bound's type, as the parser; unlike it (which left the rest to javac) every bound must resolve
+            for (final Type bound : n.asIntersectionType().getElements()) {
+                if (bound.containsData(FAILURE)) {
+                    n.setData(FAILURE, bound.getData(FAILURE));
+                    return;
+                }
+                if (!bound.containsData(TYPE)) {
+                    return;
+                }
+            }
+            n.setData(TYPE, n.asIntersectionType().getElements().get(0).getData(TYPE));
         }
     }
 

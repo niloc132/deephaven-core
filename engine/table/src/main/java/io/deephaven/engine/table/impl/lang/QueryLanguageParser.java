@@ -199,7 +199,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit, typing nodes by
      * visiting them as it did before TypeAttributor, must fail too, with one of the reported failures' exceptions (the
      * same class and message), or a cause the parser wrapped in "Cannot resolve scope", which TypeAttributor reports
-     * bare. A field error's Scope line may differ: the parser prints the scope rewritten, TypeAttributor as written.
+     * bare. A field error's Scope line may differ: the parser prints the scope rewritten, TypeAttributor as written. An
+     * intersection cast with an unresolved bound may be accepted by the parser, which left the bounds to javac.
      * <p>
      * Only the failure matching the parser's first error is compared; the parser stops there, so a spurious failure
      * reported beside a real one goes unchecked (open item 38 of DH-24517: re-parse each further failure on its own).
@@ -210,6 +211,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         ignoreRecordedTypes = true;
         try {
             root.accept(typeRecorder, VisitArgs.FULL);
+            if (reported.stream().allMatch(n -> n instanceof CastExpr
+                    && ((CastExpr) n).getType().isIntersectionType())) {
+                // an unresolved intersection bound, which the parser left for javac to reject
+                return;
+            }
             throw new FailureMismatch("Type attributor rejects " + root + ", which the parser accepts", null);
         } catch (FailureMismatch e) {
             throw e;

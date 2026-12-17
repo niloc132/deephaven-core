@@ -1938,6 +1938,32 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
     }
 
+    // An intersection cast is typed as its first bound; every bound must resolve, checked when parsing rather than left
+    // to the compiler.
+    @Test
+    public void testIntersectionCasts() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        try {
+            final QueryLanguageParser.Result result = new QueryLanguageParser(
+                    "(Comparable & java.io.Serializable) myIntObj", packageImports, classImports, staticImports,
+                    variables, variableParameterizedTypes).getResult();
+            if (result.getType() != Comparable.class) {
+                mismatches.add("valid intersection typed " + result.getType());
+            }
+        } catch (Throwable e) {
+            mismatches.add("valid intersection threw " + e);
+        }
+        try {
+            final String message = errors(errorMessage("(Comparable & Nope) myIntObj"));
+            if (!message.contains("Cannot find class : Nope")) {
+                mismatches.add("unresolved bound reported as:\n" + message);
+            }
+        } catch (Throwable e) {
+            mismatches.add("unresolved bound threw " + e);
+        }
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
     // The imports, variables and type arguments must not be null; a null one is rejected by name before parsing.
     @Test
     public void testNullArgumentsRejected() {
