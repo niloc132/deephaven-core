@@ -886,6 +886,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // A node's type without a full visit: TypeAttributor's, else a type-only visit, which may rewrite the node.
     private Class<?> typeOnly(final Node n) {
         if (!ignoreRecordedTypes && n.containsData(TypeAttributor.TYPE)) {
+            if (VERIFY_AST_CHANGES && n instanceof com.github.javaparser.ast.type.Type) {
+                // a type name's visit rewrites nothing (a cast's type prints the same either way), so visit it too
+                // for checkTypes to compare: a cast's target is otherwise never visited
+                n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
+            }
             return n.getData(TypeAttributor.TYPE);
         }
         return n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
