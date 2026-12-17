@@ -1992,6 +1992,49 @@ public class TestQueryLanguageParser {
         assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
+    // A null test or a Boolean-boxed conditional branch is parenthesized by what the operand becomes, not by how the
+    // user wrote it: an index into a map becomes a get call, which needs none.
+    @Test
+    public void testParenthesesFollowRewrittenOperands() throws Exception {
+        variables.put("myBitSet", java.util.BitSet.class);
+        variables.put("myPyBool", PyCallableWrapper.class);
+        final PyCallableWrapper pyBool = new PyCallableWrapperDummyImpl(List.of(int.class)) {
+            @Override
+            public Signature getSignature() {
+                return new Signature(List.of(new Parameter("x", Set.of(int.class))), boolean.class);
+            }
+        };
+        final List<String> mismatches = new ArrayList<>();
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myPyBool", pyBool);
+            for (final String[] c : new String[][] {
+                    {"myParameterizedHashMap[1] == null", "isNull((java.lang.Object) myParameterizedHashMap.get(1))"},
+                    {"myParameterizedHashMap[1] != null", "!isNull((java.lang.Object) myParameterizedHashMap.get(1))"},
+                    {"null == myParameterizedHashMap[1]", "isNull((java.lang.Object) myParameterizedHashMap.get(1))"},
+                    {"myBoolean ? myBitSet[0] : myBooleanObj", "myBoolean ? (Boolean) myBitSet.get(0) : myBooleanObj"},
+                    {"myBoolean ? myBooleanObj : myBitSet[0]", "myBoolean ? myBooleanObj : (Boolean) myBitSet.get(0)"},
+                    {"myBoolean ? (boolean) myPyObject : myBooleanObj",
+                            "myBoolean ? (Boolean) booleanPyCast(myPyObject) : myBooleanObj"},
+                    {"myBoolean ? myPyBool(1) : myBooleanObj",
+                            "myBoolean ? (Boolean) ((boolean) myPyBool.call(1)) : myBooleanObj"}}) {
+                try {
+                    final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
+                            variables, variableParameterizedTypes,
+                            QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
+                            null, true, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            .getConvertedExpression();
+                    if (!c[1].equals(actual)) {
+                        mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
+                    }
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
+                }
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     // A vectorized Python function's result cannot be cast; the error names the user's cast.
     @Test
     public void testVectorizedPythonCallCannotBeCast() throws Exception {

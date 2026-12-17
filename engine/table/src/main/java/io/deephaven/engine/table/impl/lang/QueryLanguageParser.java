@@ -832,6 +832,20 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         return cachedTypes.get(n);
     }
 
+    /**
+     * A node's type by a type-only visit, which also rewrites it, cached. For binary operands and conditional branches,
+     * whose parentheses (isNull's Object cast, the Boolean wrap) are decided from the rewritten node's class. Goes with
+     * the lowering passes.
+     */
+    private Class<?> typeByVisit(final Node n) {
+        if (!visitedTypes.containsKey(n)) {
+            visitedTypes.putIfAbsent(n, n.accept(typeRecorder, VisitArgs.TYPE_ONLY));
+        }
+        return visitedTypes.get(n);
+    }
+
+    private final HashMap<Node, Class<?>> visitedTypes = new HashMap<>();
+
     // A node's type without a full visit: TypeAttributor's, else a type-only visit, which may rewrite the node.
     private Class<?> typeOnly(final Node n) {
         if (n.containsData(TypeAttributor.TYPE)) {
@@ -1145,8 +1159,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         BinaryExpr.Operator op = n.getOperator();
         final Node origParent = n.getParentNode().orElseThrow();
 
-        Class<?> lhType = getTypeWithCaching(n.getLeft());
-        Class<?> rhType = getTypeWithCaching(n.getRight());
+        Class<?> lhType = typeByVisit(n.getLeft());
+        Class<?> rhType = typeByVisit(n.getRight());
 
         // Now get the updated left/right expressions. (We must retrieve these after running getTypeWithCaching(),
         // since the original left/right nodes in the BinaryExpr may have been replaced while traversing the tree.)
@@ -1613,8 +1627,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ConditionalExpr n, VisitArgs args) {
-        Class<?> classA = getTypeWithCaching(n.getThenExpr());
-        Class<?> classB = getTypeWithCaching(n.getElseExpr());
+        Class<?> classA = typeByVisit(n.getThenExpr());
+        Class<?> classB = typeByVisit(n.getElseExpr());
 
         if (classA == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classB) != null) {
             n.setThenExpr(
