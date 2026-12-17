@@ -1922,6 +1922,23 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // In test mode, the type pass's errors are checked against the parser as it was before the type pass: here the
+    // type pass misses `nope` under the typed index (until it is fixed) and the old parser, typing the arguments in
+    // order, reports it first, so the check must fire.
+    @Test
+    public void testFailureCheckUsesTheOldParser() {
+        try {
+            new QueryLanguageParser("Math.max(myIntArray[nope], myString.nope2)", packageImports, classImports,
+                    staticImports, variables, variableParameterizedTypes);
+            fail("parsed an expression with two errors");
+        } catch (QueryLanguageParser.QueryLanguageParseException e) {
+            fail("the check did not compare with the old parser's error; the parse reported:\n" + e.getMessage());
+        } catch (AssertionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("Type attributor's failures differ")
+                    && e.getMessage().contains("Cannot find variable or class nope"));
+        }
+    }
+
     // Every independent error in an expression is reported, in source order; one error keeps its own message, and a
     // failed qualified name is one error.
     @Test

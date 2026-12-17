@@ -195,12 +195,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     }
 
     /**
-     * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit must fail too, with one
-     * of the reported failures' exceptions (the same class and message).
+     * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit, typing nodes by
+     * visiting them as it did before TypeAttributor, must fail too, with one of the reported failures' exceptions (the
+     * same class and message).
+     * <p>
+     * Only the failure matching the parser's first error is compared; the parser stops there, so a spurious failure
+     * reported beside a real one goes unchecked (open item 38 of DH-24517: re-parse each further failure on its own).
      */
     private void checkFailures(final Expression root) {
         final List<Node> reported = TypeAttributor.reportedFailures(root);
         final Throwable parserError;
+        ignoreRecordedTypes = true;
         try {
             root.accept(typeRecorder, VisitArgs.FULL);
             throw new FailureMismatch("Type attributor rejects " + root + ", which the parser accepts", null);
@@ -208,6 +213,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             throw e;
         } catch (Throwable e) {
             parserError = e;
+        } finally {
+            ignoreRecordedTypes = false;
         }
         final List<String> recorded = new ArrayList<>();
         for (final Node n : reported) {
@@ -846,9 +853,12 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private final HashMap<Node, Class<?>> visitedTypes = new HashMap<>();
 
+    /** Set while checkFailures runs the parser as it was before TypeAttributor, under verifyAstChanges. */
+    private boolean ignoreRecordedTypes;
+
     // A node's type without a full visit: TypeAttributor's, else a type-only visit, which may rewrite the node.
     private Class<?> typeOnly(final Node n) {
-        if (n.containsData(TypeAttributor.TYPE)) {
+        if (!ignoreRecordedTypes && n.containsData(TypeAttributor.TYPE)) {
             return n.getData(TypeAttributor.TYPE);
         }
         return n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
