@@ -427,6 +427,9 @@ public class TestTypeAttributor {
                 {"(S.nope)", "S.nope"},
                 {"java.lang.Nope.X", "java.lang.Nope.X"},
                 {"java.lang.Integer.MAX_VALUE + 1", ""},
+                {"IA[nope] + S.nope2", "nope | S.nope2"},
+                {"new int[nope]", "nope"},
+                {"new int[] { nope }", "nope"},
                 {"X + 1", ""},
                 {"X instanceof Integer", ""}}) {
             final String actual = TypeAttributor.reportedFailures(attribute(c[0])).stream().map(Node::toString)

@@ -8,6 +8,7 @@ import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
@@ -636,13 +637,17 @@ public final class TypeAttributor {
         }
         final Class<?> arrayType = array.getData(TYPE);
         if (arrayType.isArray()) {
-            n.setData(TYPE, arrayType.getComponentType());
+            // the parser visits the index too, so a failed index fails the access
+            if (n.getIndex().containsData(TYPE)) {
+                n.setData(TYPE, arrayType.getComponentType());
+            }
         } else {
             typeCall(n, array, "get", new Expression[] {n.getIndex()});
         }
     }
 
-    // The element type with a dimension per level; the initializer is typed by this creation, not alone.
+    // The element type with a dimension per level; the initializer is typed by this creation, not alone. As the
+    // parser visits the dimensions and the initializer's values too, an untyped one leaves the creation untyped.
     private static void typeArrayCreation(final ArrayCreationExpr n) {
         final Type element = n.getElementType();
         if (element.containsData(FAILURE)) {
@@ -652,11 +657,31 @@ public final class TypeAttributor {
         if (!element.containsData(TYPE)) {
             return;
         }
+        for (final ArrayCreationLevel level : n.getLevels()) {
+            if (level.getDimension().filter(d -> !d.containsData(TYPE)).isPresent()) {
+                return;
+            }
+        }
+        if (n.getInitializer().filter(init -> !initializerTyped(init)).isPresent()) {
+            return;
+        }
         Class<?> type = element.getData(TYPE);
         for (int i = 0; i < n.getLevels().size(); i++) {
             type = Array.newInstance(type, 0).getClass();
         }
         n.setData(TYPE, type);
+    }
+
+    // Whether every value of an array initializer, nested initializers included, is typed.
+    private static boolean initializerTyped(final ArrayInitializerExpr init) {
+        for (final Expression value : init.getValues()) {
+            if (value.isArrayInitializerExpr()
+                    ? !initializerTyped(value.asArrayInitializerExpr())
+                    : !value.containsData(TYPE)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // As the parser, a class literal is typed as the raw Class.
