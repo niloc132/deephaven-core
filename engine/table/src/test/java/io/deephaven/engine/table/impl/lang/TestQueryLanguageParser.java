@@ -8,6 +8,7 @@ import io.deephaven.base.Pair;
 import io.deephaven.base.testing.JMockRule;
 import io.deephaven.base.verify.Assert;
 import io.deephaven.base.verify.Require;
+import io.deephaven.base.verify.RequirementFailure;
 import io.deephaven.engine.context.*;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.QueryCompilerRequestProcessor;
@@ -1937,6 +1938,47 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
     }
 
+    // The imports, variables and type arguments must not be null; a null one is rejected by name before parsing.
+    @Test
+    public void testNullArgumentsRejected() {
+        final List<String> mismatches = new ArrayList<>();
+        final Map<String, java.util.function.Supplier<QueryLanguageParser>> cases = new LinkedHashMap<>();
+        cases.put("packageImports", () -> parse(null, classImports, staticImports, variables,
+                variableParameterizedTypes));
+        cases.put("classImports", () -> parse(packageImports, null, staticImports, variables,
+                variableParameterizedTypes));
+        cases.put("staticImports", () -> parse(packageImports, classImports, null, variables,
+                variableParameterizedTypes));
+        cases.put("variables", () -> parse(packageImports, classImports, staticImports, null,
+                variableParameterizedTypes));
+        cases.put("variableTypeArguments", () -> parse(packageImports, classImports, staticImports, variables, null));
+        cases.forEach((name, parse) -> {
+            try {
+                parse.get();
+                mismatches.add(name + ": null accepted");
+            } catch (RequirementFailure e) {
+                if (!e.getMessage().contains(name)) {
+                    mismatches.add(name + ": rejected without naming it: " + e.getMessage());
+                }
+            } catch (Throwable e) {
+                mismatches.add(name + ": threw " + e);
+            }
+        });
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
+    // Parses myInt + 1 with the given imports and variables.
+    private static QueryLanguageParser parse(final Collection<Package> packageImports,
+            final Collection<Class<?>> classImports, final Collection<Class<?>> staticImports,
+            final Map<String, Class<?>> variables, final Map<String, Class<?>[]> variableTypeArguments) {
+        try {
+            return new QueryLanguageParser("myInt + 1", packageImports, classImports, staticImports, variables,
+                    variableTypeArguments);
+        } catch (QueryLanguageParser.QueryLanguageParseException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     // A field error names its scope as the user wrote it, not as generated Java (plus(...), intCast(...)).
     @Test
     public void testFieldErrorNamesScopeAsWritten() throws Exception {
@@ -2640,30 +2682,22 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // The converted expression, parsed with the static imports only: no package or class imports, no variables.
+    private String convertWithStaticImports(final String expression) throws Exception {
+        return new QueryLanguageParser(expression, Set.of(), Set.of(), staticImports, Map.of(), Map.of()).getResult()
+                .getConvertedExpression();
+    }
+
     @Test
     public void testEqualsConversion() throws Exception {
-        QueryLanguageParser.Result result =
-                new QueryLanguageParser("1==1", null, null, staticImports, null, null).getResult();
-        assertEquals("eq(1, 1)", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("1=1", null, null, staticImports, null, null).getResult();
-        assertEquals("eq(1, 1)", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("`me`=`you`", null, null, staticImports, null, null).getResult();
-        assertEquals("eq(\"me\", \"you\")", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("1=1 || 2=2 && (3=3 && 4==4)", null, null, staticImports, null, null)
-                .getResult();
-        assertEquals("eq(1, 1) || eq(2, 2) && (eq(3, 3) && eq(4, 4))", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("1<=1", null, null, staticImports, null, null).getResult();
-        assertEquals("lessEquals(1, 1)", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("1>=1", null, null, staticImports, null, null).getResult();
-        assertEquals("greaterEquals(1, 1)", result.getConvertedExpression());
-
-        result = new QueryLanguageParser("1!=1", null, null, staticImports, null, null).getResult();
-        assertEquals("!eq(1, 1)", result.getConvertedExpression());
+        assertEquals("eq(1, 1)", convertWithStaticImports("1==1"));
+        assertEquals("eq(1, 1)", convertWithStaticImports("1=1"));
+        assertEquals("eq(\"me\", \"you\")", convertWithStaticImports("`me`=`you`"));
+        assertEquals("eq(1, 1) || eq(2, 2) && (eq(3, 3) && eq(4, 4))",
+                convertWithStaticImports("1=1 || 2=2 && (3=3 && 4==4)"));
+        assertEquals("lessEquals(1, 1)", convertWithStaticImports("1<=1"));
+        assertEquals("greaterEquals(1, 1)", convertWithStaticImports("1>=1"));
+        assertEquals("!eq(1, 1)", convertWithStaticImports("1!=1"));
     }
 
     /**
@@ -2971,12 +3005,9 @@ public class TestQueryLanguageParser {
 
     @Test
     public void testInnerClasses() throws Exception {
-        QueryLanguageParser.Result result =
-                new QueryLanguageParser(
-                        "io.deephaven.engine.table.impl.lang.TestQueryLanguageParser.InnerEnum.YEAH!=null", null,
-                        null, staticImports, null, null).getResult();
         assertEquals("!isNull(io.deephaven.engine.table.impl.lang.TestQueryLanguageParser.InnerEnum.YEAH)",
-                result.getConvertedExpression());
+                convertWithStaticImports(
+                        "io.deephaven.engine.table.impl.lang.TestQueryLanguageParser.InnerEnum.YEAH!=null"));
     }
 
     @Test

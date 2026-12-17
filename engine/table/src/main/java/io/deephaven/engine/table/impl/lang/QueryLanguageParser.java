@@ -92,6 +92,7 @@ import io.deephaven.engine.table.impl.lang.pass.ScopeFunctions;
 import io.deephaven.engine.table.impl.lang.pass.TypeAttributor;
 import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
+import io.deephaven.base.verify.Require;
 import io.deephaven.configuration.Configuration;
 import io.deephaven.engine.table.impl.ShiftedColumnsFactory;
 import io.deephaven.engine.table.impl.select.ShiftedColumnDefinition;
@@ -332,7 +333,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * {@link QueryLanguageParser.Result result} of parsing the {@code expression} is available with the
      * {@link #getResult()}} method.
      * <p>
-     * Note that the provided Collections and Maps must not be mutated concurrently with or after construction.
+     * Note that the provided Collections and Maps must not be mutated concurrently with or after construction. The
+     * imports, variables and type arguments must not be null; pass empty ones instead.
      *
      * @param expression The query language expression to parse
      * @param packageImports Wildcard package imports
@@ -348,11 +350,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      */
     public QueryLanguageParser(
             String expression,
-            Collection<Package> packageImports,
-            Collection<Class<?>> classImports,
-            Collection<Class<?>> staticImports,
-            Map<String, Class<?>> variables,
-            Map<String, Class<?>[]> variableTypeArguments,
+            @NotNull Collection<Package> packageImports,
+            @NotNull Collection<Class<?>> classImports,
+            @NotNull Collection<Class<?>> staticImports,
+            @NotNull Map<String, Class<?>> variables,
+            @NotNull Map<String, Class<?>[]> variableTypeArguments,
             @Nullable Map<String, Object> queryScopeVariables,
             @Nullable Set<String> columnVariables,
             @Nullable TimeLiteralReplacedExpression timeConversionResult) throws QueryLanguageParseException {
@@ -456,11 +458,11 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             @NotNull final String pyCallableWrapperImplName,
             @Nullable final TimeLiteralReplacedExpression timeConversionResult) throws QueryLanguageParseException {
         this.unboxArguments = unboxArguments;
-        this.packageImports = packageImports == null ? Collections.emptySet() : Set.copyOf(packageImports);
-        this.classImports = classImports == null ? Collections.emptySet() : Set.copyOf(classImports);
-        this.staticImports = staticImports == null ? Collections.emptySet() : Set.copyOf(staticImports);
-        this.variables = variables == null ? Collections.emptyMap() : variables;
-        this.variableTypeArguments = variableTypeArguments == null ? Collections.emptyMap() : variableTypeArguments;
+        this.packageImports = Set.copyOf(Require.neqNull(packageImports, "packageImports"));
+        this.classImports = Set.copyOf(Require.neqNull(classImports, "classImports"));
+        this.staticImports = Set.copyOf(Require.neqNull(staticImports, "staticImports"));
+        this.variables = Require.neqNull(variables, "variables");
+        this.variableTypeArguments = Require.neqNull(variableTypeArguments, "variableTypeArguments");
         this.queryScopeVariables = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
         this.nameResolver =
@@ -496,13 +498,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // TypeAttributor types the expression as written; the visit reads those types instead of type-only visits
             final Set<String> primitiveScopeVariables = new HashSet<>();
             for (final String name : this.queryScopeVariables.keySet()) {
-                final Class<?> declared = variables.get(name);
+                final Class<?> declared = this.variables.get(name);
                 if (declared != null && declared.isPrimitive() && !this.columnVariables.contains(name)) {
                     primitiveScopeVariables.add(name);
                 }
             }
             new TypeAttributor(nameResolver, classLookup,
-                    new OverloadResolver(staticImports, variables, variableTypeArguments, name -> {
+                    new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments, name -> {
                     }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
             final List<Node> userNodes = VERIFY_AST_CHANGES ? expr.findAll(Node.class) : null;
 
