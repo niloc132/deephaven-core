@@ -88,6 +88,7 @@ import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
+import io.deephaven.engine.table.impl.lang.pass.PythonCallPass;
 import io.deephaven.engine.table.impl.lang.pass.ScopeFunctions;
 import io.deephaven.engine.table.impl.lang.pass.TypeAttributor;
 import io.deephaven.base.Pair;
@@ -525,6 +526,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         : new ParseFailures(failures.stream().map(n -> n.getData(TypeAttributor.FAILURE))
                                 .collect(Collectors.toList()));
             }
+
+            new PythonCallPass(this.queryScopeVariables).apply(expr);
 
             Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
 
@@ -1474,7 +1477,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             final Node origParent = n.getParentNode().orElseThrow();
             final MethodCallExpr primitiveCastExpr = new MethodCallExpr(castMethodName, finalExprToCast);
             rewrittenFrom(primitiveCastExpr, n);
-            primitiveCastExpr.setData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR, n);
             if (ret.equals(unboxedExprType)) {
                 // tell parser not to rewrite this method call (only needed when unboxing)
                 primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
@@ -2051,7 +2053,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                         new MethodCallExpr(bindCreatedNames(n.getNameAsExpression()), "call", n.getArguments());
 
                 callMethodCall.setData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS,
-                        new PyCallableDetails(null, methodName));
+                        new PyCallableDetails(methodName, n.containsData(PythonCallPass.VECTORIZED)));
 
                 if (PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass())) {
                     final Optional<Class<?>> optionalRetType = pyCallableReturnType(callMethodCall);
@@ -2065,20 +2067,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                                     n.getParentNode().orElseThrow(),
                                     n,
                                     castExpr);
-
-                            callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).setCasted(true);
-                            try {
-                                return castExpr.accept(typeRecorder, args);
-                            } catch (Exception e) {
-                                // exceptions could be thrown by {@link #tryVectorizePythonCallable}
-                                replaceChildExpression(
-                                        castExpr.getParentNode().orElseThrow(),
-                                        castExpr,
-                                        callMethodCall);
-                                callMethodCall.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)
-                                        .setCasted(false);
-                                return callMethodCall.accept(typeRecorder, args);
-                            }
+                            return castExpr.accept(typeRecorder, args);
                         }
                     }
                 }
@@ -2127,7 +2116,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                             n.getArguments());
 
                     callMethodCall.setData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS,
-                            new PyCallableDetails(scopeExpr + ".", methodName));
+                            new PyCallableDetails(methodName, false));
 
                     // Replace the original method call we were visit()ing with the new one
                     replaceChildExpression(
@@ -2145,10 +2134,16 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final Class<?>[] argTypes = visitArguments(convertedArgExpressions, args);
 
-        // Attempt python function call vectorization.
         if (scopeType != null && PyCallableWrapper.class.isAssignableFrom(scopeType)) {
             verifyPyCallableArguments(n, argTypes);
-            tryVectorizePythonCallable(n, scopeType, convertedArgExpressions, argTypes);
+            // PythonCallPass decided vectorization on the expression as written
+            final PyCallableDetails details = n.containsData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)
+                    ? n.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)
+                    : null;
+            if (details != null && details.vectorized) {
+                prepareVectorizationArgs(n, convertedArgExpressions, argTypes,
+                        (PyCallableWrapper) queryScopeVariables.get(details.pythonMethodName));
+            }
         }
 
         return overloadResolver.inferReturnType(scopeType, n.getScope().orElse(null), method, expressionTypes,
@@ -2232,185 +2227,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     private static Expression[] getExpressionsArray(final NodeList<Expression> exprNodeList) {
         return exprNodeList == null ? new Expression[0]
                 : exprNodeList.toArray(new Expression[0]);
-    }
-
-    /**
-     * Vectorizes a Python callable, if possible.
-     * 
-     * @param n The method call expression. The scope must a PyCallableWrapper (e.g.,
-     *        {@code new PyCallableWrapperDummyImpl(somePyObj).call()}).
-     * @param scopeType The scope type. Must be a {@code Class} that extends {@link PyCallableWrapper}.
-     * @param argExpressions The argument expressions
-     * @param argTypes The actual types of the {@code argExpressions} (not the types in the method signature).
-     */
-    private void tryVectorizePythonCallable(@NotNull MethodCallExpr n,
-            @NotNull Class<?> scopeType,
-            @NotNull Expression[] argExpressions,
-            @NotNull Class<?>[] argTypes) {
-        final String invokedMethodName = n.getNameAsString();
-
-        // assertions related to when the parser should even attempt vectorization:
-        Assert.neqNull(scopeType, "scopeType");
-        Assert.assertion(
-                PyCallableWrapper.class.isAssignableFrom(scopeType),
-                "PyCallableWrapper.class.isAssignableFrom(scopeType)",
-                scopeType, "scopeType");
-
-        if (GET_ATTRIBUTE_METHOD_NAME.equals(invokedMethodName)) {
-            // Only PyCallableWrapper.getAttribute()/PyCallableWrapper.call() may be invoked from the query language.
-            // Calls to getAttribute() are not currently eligible for vectorization.
-            if (log.isDebugEnabled()) {
-                log.debug().append("Python function call ")
-                        .append(n.toString())
-                        .append(" is not auto-vectorizable:")
-                        .append(" getAttribute() is not currently vectorizable.")
-                        .endl();
-            }
-            return;
-        }
-        Assert.equals(invokedMethodName, "invokedMethodName", "call");
-
-        if (!n.containsData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS)) {
-            // Currently, we can only vectorize Python method calls that were not explicitly wrapped by the user.
-            // Supported: `myPythonFunc(a, b, c)`
-            // Not supported: `new PyCallableWrapperJpyImpl(myPythonFunc).call(a, b, c)`
-            // Not supported: `myPyObj.myPythonFunc(a, b, c)`
-            // Not supported: `new PyCallableWrapperJpyImpl(myPyObj.getAttribute("myPythonFunc")).call(a, b, c)`
-            //
-            // (This is because additional information is stored in a PyCallableDetails when the parser
-            // handles implicit calls.)
-            if (log.isDebugEnabled()) {
-                log.debug().append("Python function call ")
-                        .append(n.toString())
-                        .append(" is not auto-vectorizable:")
-                        .append(" PyCallableDetails not found.")
-                        .endl();
-            }
-            return;
-        }
-        final PyCallableDetails pyCallableDetails = n.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS);
-
-        if (pyCallableDetails.pythonScopeExpr != null) {
-            if (log.isDebugEnabled()) {
-                log.debug().append("Python function call ")
-                        .append(n.toString())
-                        .append(" is not auto-vectorizable:")
-                        .append(" method call is scoped. Scope expression: ")
-                        .append(pyCallableDetails.pythonScopeExpr)
-                        .endl();
-            }
-            // Currently, only static Python method calls can be vectorized.
-            // Supported: `myPythonFunc(a, b, c)`
-            // Not supported: `myPyObj.myPythonFunc(a, b, c)`
-            return;
-        }
-
-        final String pyMethodName = pyCallableDetails.pythonMethodName;
-        Assert.nonempty(pyMethodName, "pyMethodName");
-
-        // Note: "paramValueRaw" needs to be the *actual PyCallableWrapper* corresponding to the method.
-        // TODO: Support vectorization of instance methods of constant objects
-        // ^^ i.e., create a constant for `new PyCallableWrapperImpl(pyScopeObj.getAttribute("pyMethodName"))`
-        if (!queryScopeVariables.containsKey(pyMethodName)) {
-            throw new IllegalStateException("Resolved Python function name " + pyMethodName + " not found");
-        }
-        final Object paramValueRaw = queryScopeVariables.get(pyMethodName);
-        if (!(paramValueRaw instanceof PyCallableWrapper)) {
-            throw new IllegalStateException("Resolved Python function name " + pyMethodName + " not callable");
-        }
-        final PyCallableWrapper pyCallableWrapper = (PyCallableWrapper) paramValueRaw;
-
-        prepareVectorization(n, argExpressions, pyCallableWrapper);
-        if (pyCallableWrapper.isVectorizable()) {
-            prepareVectorizationArgs(n, argExpressions, argTypes, pyCallableWrapper);
-        }
-    }
-
-    private void prepareVectorization(@NotNull MethodCallExpr n, @NotNull Expression[] expressions,
-            PyCallableWrapper pyCallableWrapper) {
-        try {
-            checkVectorizability(n, expressions, pyCallableWrapper);
-            pyCallableWrapper.setVectorizable(true);
-            if (!pyCallableWrapper.isVectorized() && log.isDebugEnabled()) {
-                log.debug().append("Python function call ").append(n.toString()).append(" is auto-vectorizable")
-                        .endl();
-            }
-        } catch (RuntimeException ex) {
-            // if the Callable is already vectorized (decorated with numba.vectorized or dh_vectorized),
-            // then the exception is fatal, otherwise it is an un-vectorized Callable and will remain as such
-            if (pyCallableWrapper.isVectorized()) {
-                throw ex;
-            }
-            pyCallableWrapper.setVectorizable(false);
-            if (log.isDebugEnabled()) {
-                log.debug().append("Python function call ").append(n.toString()).append(" is not auto-vectorizable:")
-                        .append(ex.getMessage()).endl();
-            }
-        }
-    }
-
-    private void checkVectorizability(@NotNull final MethodCallExpr n,
-            @NotNull final Expression[] expressions,
-            @NotNull final PyCallableWrapper pyCallableWrapper) {
-
-        pyCallableWrapper.parseSignature();
-        if (!pyCallableWrapper.isVectorizableReturnType()) {
-            throw new PythonCallVectorizationFailure(
-                    "Python function return type is not supported: "
-                            + pyCallableWrapper.getSignature().getReturnType());
-        }
-
-        // Python vectorized functions(numba, DH) return arrays of primitive/Object types. This will break the generated
-        // expression evaluation code that expects singular values. This check makes sure that numba/dh vectorized
-        // functions must be used alone as the entire expression after removing the enclosing parentheses.
-
-        Node n1 = n;
-        boolean autoCastChecked = false;
-        while (n1.hasParentNode()) {
-            n1 = n1.getParentNode().orElseThrow();
-            Class<?> cls = n1.getClass();
-
-            // a cast the parser has already turned into a cast function call is still a cast here
-            final CastExpr castReplaced = n1.containsData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR)
-                    ? n1.getData(QueryLanguageParserDataKeys.CAST_FUNCTION_FOR)
-                    : null;
-            if (cls == CastExpr.class || castReplaced != null) {
-                if (!autoCastChecked && n.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).isCasted()) {
-                    autoCastChecked = true;
-                } else {
-                    throw new PythonCallVectorizationFailure(
-                            "The return values of Python vectorized functions can't be cast: " + (castReplaced == null
-                                    ? n1
-                                    : "(" + castReplaced.getType() + ") " + ((MethodCallExpr) n1).getArgument(0)));
-                }
-            } else if (cls == MethodCallExpr.class) {
-                String methodName = ((MethodCallExpr) n1).getNameAsString();
-                if (!autoCastChecked && n.getData(QueryLanguageParserDataKeys.PY_CALLABLE_DETAILS).isCasted()
-                        && methodName.endsWith("Cast")) {
-                    autoCastChecked = true;
-                } else {
-                    throw new PythonCallVectorizationFailure(
-                            "Python vectorized function can't be used in another expression: " + n1);
-                }
-            } else if (cls != EnclosedExpr.class && cls != WrapperNode.class) {
-                throw new PythonCallVectorizationFailure(
-                        "Python vectorized function can't be used in another expression: " + n1);
-            }
-        }
-
-        for (int i = 0; i < expressions.length; i++) {
-            if (!(expressions[i] instanceof NameExpr) && !(expressions[i] instanceof LiteralExpr)) {
-                throw new PythonCallVectorizationFailure("Invalid argument at index " + i
-                        + ": Python vectorized function arguments can only be columns, variables, and constants: "
-                        + expressions[i]);
-            }
-        }
-
-        if (pyCallableWrapper.getSignature().getParameters().size() != expressions.length) {
-            // note vectorization doesn't handle Python variadic arguments
-            throw new PythonCallVectorizationFailure("Python function argument count mismatch: " + n + " "
-                    + pyCallableWrapper.getSignature().getParameters().size() + " vs. " + expressions.length);
-        }
     }
 
     private void prepareVectorizationArgs(
@@ -3016,9 +2832,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
          * with {@code "myPyMethod"} as its {@link PyCallableDetails#pythonMethodName}.
          */
         private static final DataKey<PyCallableDetails> PY_CALLABLE_DETAILS = new DataKey<>() {};
-
-        /** On a cast function call such as {@code floatCast(x)}, the cast it replaced; still a cast for checks. */
-        private static final DataKey<CastExpr> CAST_FUNCTION_FOR = new DataKey<>() {};
     }
 
     /**
@@ -3026,24 +2839,14 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      */
     private static class PyCallableDetails {
 
-        @Nullable
-        private final String pythonScopeExpr;
         @NotNull
         private final String pythonMethodName;
+        /** Whether {@link PythonCallPass} decided the call runs vectorized. */
+        private final boolean vectorized;
 
-        private boolean isCasted = false;
-
-        public boolean isCasted() {
-            return isCasted;
-        }
-
-        public void setCasted(boolean casted) {
-            isCasted = casted;
-        }
-
-        private PyCallableDetails(@Nullable String pythonScopeExpr, @NotNull String pythonMethodName) {
-            this.pythonScopeExpr = pythonScopeExpr;
+        private PyCallableDetails(@NotNull String pythonMethodName, boolean vectorized) {
             this.pythonMethodName = pythonMethodName;
+            this.vectorized = vectorized;
         }
     }
 
@@ -3151,7 +2954,8 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    private static class PythonCallVectorizationFailure extends RuntimeException {
+    /** A call to a Python function already vectorized in Python cannot run vectorized where the formula calls it. */
+    public static class PythonCallVectorizationFailure extends RuntimeException {
         public PythonCallVectorizationFailure(String message) {
             super(message);
         }

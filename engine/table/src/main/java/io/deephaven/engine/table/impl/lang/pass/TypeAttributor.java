@@ -62,6 +62,9 @@ public final class TypeAttributor {
      */
     public static final DataKey<Executable> MEMBER = new DataKey<>() {};
 
+    /** On a method call argument the parser converts before the call: a vector passed as its array, or as Object. */
+    public static final DataKey<Boolean> CONVERTED = new DataKey<>() {};
+
     private final NameResolver nameResolver;
     private final ClassLookup classLookup;
     private final OverloadResolver overloadResolver;
@@ -494,6 +497,11 @@ public final class TypeAttributor {
         n.setData(MEMBER, method);
         final Class<?>[] written = argTypes.clone();
         convertArguments(method, argTypes, typeArgs);
+        for (int i = 0; i < argTypes.length; i++) {
+            if (argTypes[i] != written[i]) {
+                args[i].setData(CONVERTED, true);
+            }
+        }
         try {
             if (!OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())
                     || scopeType != null && (name.equals("call") || PyObject.class.isAssignableFrom(scopeType)

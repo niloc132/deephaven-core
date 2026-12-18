@@ -2143,10 +2143,9 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
-    // A vectorized Python function's result cannot be cast; the error names the user's cast.
-    @Test
-    public void testVectorizedPythonCallCannotBeCast() throws Exception {
-        final PyCallableWrapper vectorized = new PyCallableWrapperDummyImpl(List.of(int.class, int.class)) {
+    // A Python function already vectorized (numba or dh_vectorize) taking two ints and returning int.
+    private static PyCallableWrapper vectorizedPyCallable() {
+        return new PyCallableWrapperDummyImpl(List.of(int.class, int.class)) {
             @Override
             public Signature getSignature() {
                 return new Signature(List.of(new Parameter("x", Set.of(int.class)),
@@ -2163,26 +2162,109 @@ public class TestQueryLanguageParser {
                 return true;
             }
         };
+    }
+
+    // Parses each expression, expecting it to be rejected with the paired message; returns the mismatches.
+    private List<String> vectorizationRejections(final Map<String, String> expectedMessages) {
+        variables.put("myVectorized", PyCallableWrapper.class);
+        final List<String> mismatches = new ArrayList<>();
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myVectorized", vectorizedPyCallable());
+            expectedMessages.forEach((expression, expected) -> {
+                try {
+                    check(expression, "", Object.class, new String[] {});
+                    mismatches.add(expression + ": parsed");
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    if (!e.getMessage().contains(expected)) {
+                        mismatches.add(expression + ": expected \"" + expected + "\" in:\n" + e.getMessage());
+                    }
+                } catch (Exception e) {
+                    mismatches.add(expression + ": threw " + e);
+                }
+            });
+        }
+        return mismatches;
+    }
+
+    // A vectorized Python function's result cannot be cast; the error quotes the user's cast as written.
+    @Test
+    public void testVectorizedPythonCallCannotBeCast() {
+        // casts that become cast functions (float, long) and one that stays a cast (Object)
+        final Map<String, String> expected = new LinkedHashMap<>();
+        for (final String cast : List.of("float", "long", "Object")) {
+            final String expression = "(" + cast + ") myVectorized(myInt, myInt)";
+            expected.put(expression, "The return values of Python vectorized functions can't be cast: " + expression);
+        }
+        final List<String> mismatches = vectorizationRejections(expected);
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
+    // A vectorized Python call must be the whole expression; the error quotes the user's enclosing expression.
+    @Test
+    public void testVectorizedPythonCallInAnotherExpression() {
+        final Map<String, String> expected = new LinkedHashMap<>();
+        for (final String expression : List.of(
+                "2 * myVectorized(myInt, myInt)",
+                "-myVectorized(myInt, myInt)",
+                "Math.abs(myVectorized(myInt, myInt))",
+                "(myVectorized(myInt, myInt)) + 1")) {
+            expected.put(expression, "Python vectorized function can't be used in another expression: " + expression);
+        }
+        final List<String> mismatches = vectorizationRejections(expected);
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+    }
+
+    // A vectorized Python call standing alone is accepted, also when parenthesized; pins today's output.
+    @Test
+    public void testVectorizedPythonCallAlone() throws Exception {
         variables.put("myVectorized", PyCallableWrapper.class);
         try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
             ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
-            ExecutionContext.getContext().getQueryScope().putParam("myVectorized", vectorized);
-            // casts that become cast functions (float, long) and one that stays a cast (Object)
-            final List<String> mismatches = new ArrayList<>();
-            for (final String cast : List.of("float", "long", "Object")) {
-                final String expected = "The return values of Python vectorized functions can't be cast: "
-                        + "(" + cast + ") myVectorized.call(myInt, myInt)";
-                try {
-                    check("(" + cast + ") myVectorized(myInt, myInt)", "", Object.class, new String[] {});
-                    mismatches.add(cast + ": parsed a cast of a vectorized call");
-                } catch (QueryLanguageParser.QueryLanguageParseException e) {
-                    if (!e.getMessage().contains(expected)) {
-                        mismatches.add(cast + ": expected \"" + expected + "\" in:\n" + e.getMessage());
-                    }
-                }
-            }
-            assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
+            ExecutionContext.getContext().getQueryScope().putParam("myVectorized", vectorizedPyCallable());
+            check("myVectorized(1, 2)", "intCast(myVectorized.call(1, 2))", int.class, new String[] {"myVectorized"});
+            check("(myVectorized(1, 2))", "(intCast(myVectorized.call(1, 2)))", int.class,
+                    new String[] {"myVectorized"});
         }
+    }
+
+    // An argument the parser converts (here a vector to an array) is not a column, variable or constant to vectorize.
+    @Test
+    public void testConvertedArgumentIsNotVectorized() throws Exception {
+        // a function already vectorized in Python is rejected, quoting the argument as written
+        final List<String> mismatches = vectorizationRejections(Map.of("myVectorized(myIntVector, 1)",
+                "Invalid argument at index 0: Python vectorized function arguments can only be columns, variables, "
+                        + "and constants: myIntVector"));
+
+        // any other function is called unvectorized
+        final PyCallableWrapper autoVectorizable = new PyCallableWrapperDummyImpl(List.of(int[].class, int.class)) {
+            @Override
+            public Signature getSignature() {
+                return new Signature(List.of(new Parameter("x", Set.of(int[].class)),
+                        new Parameter("y", Set.of(int.class))), int.class);
+            }
+
+            @Override
+            public boolean isVectorizableReturnType() {
+                return true;
+            }
+        };
+        variables.put("myAutoVectorizable", PyCallableWrapper.class);
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myAutoVectorizable", autoVectorizable);
+            try {
+                check("myAutoVectorizable(myIntVector, 1)",
+                        "intCast(myAutoVectorizable.call(VectorConversions.nullSafeVectorToArray(myIntVector), 1))",
+                        int.class, new String[] {"myAutoVectorizable", "myIntVector"});
+            } catch (Exception e) {
+                mismatches.add("myAutoVectorizable(myIntVector, 1): threw " + e);
+            }
+            if (autoVectorizable.isVectorizable()) {
+                mismatches.add("myAutoVectorizable(myIntVector, 1): vectorized");
+            }
+        }
+        assertTrue(String.join("\n\n", mismatches), mismatches.isEmpty());
     }
 
     // A cast to a nested generic class prints its type arguments (the printer writes a cast's type as written).
