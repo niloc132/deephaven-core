@@ -2063,11 +2063,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                                 makeCastExpressionForPyCallable(retType, callMethodCall);
                         if (optionalCastExpr.isPresent()) {
                             final CastExpr castExpr = optionalCastExpr.get();
-                            replaceChildExpression(
-                                    n.getParentNode().orElseThrow(),
-                                    n,
-                                    castExpr);
-                            return castExpr.accept(typeRecorder, args);
+                            final Node parent = n.getParentNode().orElseThrow();
+                            // a cast binds less tightly than member access and indexing
+                            final Expression replacement = isScopeOrIndexedArray(parent, n)
+                                    ? new EnclosedExpr(castExpr)
+                                    : castExpr;
+                            replaceChildExpression(parent, n, replacement);
+                            return replacement.accept(typeRecorder, args);
                         }
                     }
                 }
@@ -2171,6 +2173,13 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final PyCallableWrapper pyCallableWrapper = (PyCallableWrapper) methodVar;
         pyCallableWrapper.parseSignature();
         pyCallableWrapper.verifyArguments(argTypes);
+    }
+
+    // Whether child is parent's receiver or field scope, or the array parent indexes.
+    private static boolean isScopeOrIndexedArray(final Node parent, final Expression child) {
+        return parent instanceof MethodCallExpr && ((MethodCallExpr) parent).getScope().orElse(null) == child
+                || parent instanceof FieldAccessExpr && ((FieldAccessExpr) parent).getScope() == child
+                || parent instanceof ArrayAccessExpr && ((ArrayAccessExpr) parent).getName() == child;
     }
 
     private Optional<CastExpr> makeCastExpressionForPyCallable(Class<?> retType, MethodCallExpr callMethodCall) {

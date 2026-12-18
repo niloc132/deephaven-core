@@ -2300,6 +2300,47 @@ public class TestQueryLanguageParser {
         }
     }
 
+    // A Python call's declared-return cast used as a receiver or indexed is parenthesized, since a cast binds less
+    // tightly than member access and indexing.
+    @Test
+    public void testPythonCallReturnCastAsReceiverOrArray() throws Exception {
+        final Map<String, Class<?>> declared = Map.of("myPyBoolObj", Boolean.class, "myPyIntArr", int[].class);
+        final List<String> mismatches = new ArrayList<>();
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            declared.forEach((name, returnType) -> {
+                variables.put(name, PyCallableWrapper.class);
+                ExecutionContext.getContext().getQueryScope().putParam(name,
+                        new PyCallableWrapperDummyImpl(List.of(int.class)) {
+                            @Override
+                            public Signature getSignature() {
+                                return new Signature(List.of(new Parameter("x", Set.of(int.class))), returnType);
+                            }
+                        });
+            });
+            for (final String[] c : new String[][] {
+                    {"Boolean.toString(myPyBoolObj(1))",
+                            "Boolean.toString(((java.lang.Boolean) myPyBoolObj.call(1)).booleanValue())"},
+                    {"myPyIntArr(1)[0]", "((int[]) myPyIntArr.call(1))[0]"},
+                    {"myPyIntArr(1).length", "((int[]) myPyIntArr.call(1)).length"}}) {
+                try {
+                    // no idempotence check, as in production (FormulaAnalyzer): it would reject the output itself
+                    final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
+                            variables, variableParameterizedTypes,
+                            QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
+                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            .getConvertedExpression();
+                    if (!c[1].equals(actual)) {
+                        mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
+                    }
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
+                }
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     private PyCallableWrapper getMockPyCallable(Class<?>... parameterTypes) {
         return new PyCallableWrapperDummyImpl(List.of(parameterTypes));
     }
