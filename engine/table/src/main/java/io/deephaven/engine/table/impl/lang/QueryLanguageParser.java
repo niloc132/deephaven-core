@@ -87,6 +87,7 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
 import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
+import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 import io.deephaven.engine.table.impl.lang.pass.PythonCallPass;
 import io.deephaven.engine.table.impl.lang.pass.ScopeFunctions;
@@ -180,13 +181,21 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         public Class<?> defaultAction(final Node n, final VisitArgs args) {
             final Class<?> type = n.accept(QueryLanguageParser.this, args);
             if (type != null) {
-                if (n.containsData(VISITED_TYPE) && n.getData(VISITED_TYPE) != type) {
-                    inconsistentlyTyped.add(n + ": visited as " + n.getData(VISITED_TYPE).getName() + " and "
-                            + type.getName());
+                recordVisitedType(n, type);
+                if (n.containsData(OperatorLowering.LOWERED_FROM)) {
+                    // the user's operator, cast or indexing is never visited itself; its call stands for it
+                    recordVisitedType(n.getData(OperatorLowering.LOWERED_FROM), type);
                 }
-                n.setData(VISITED_TYPE, type);
             }
             return type;
+        }
+
+        private void recordVisitedType(final Node n, final Class<?> type) {
+            if (n.containsData(VISITED_TYPE) && n.getData(VISITED_TYPE) != type) {
+                inconsistentlyTyped.add(n + ": visited as " + n.getData(VISITED_TYPE).getName() + " and "
+                        + type.getName());
+            }
+            n.setData(VISITED_TYPE, type);
         }
 
         @Override
@@ -272,17 +281,23 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     // Under verifyAstChanges, marks created as standing for original, or for the node original stands for.
     private static void rewrittenFrom(final Node created, final Node original) {
         if (VERIFY_AST_CHANGES) {
-            created.setData(REWRITTEN_FROM, original.containsData(REWRITTEN_FROM)
-                    ? original.getData(REWRITTEN_FROM)
-                    : original);
+            created.setData(REWRITTEN_FROM, standsFor(original));
         }
     }
 
     // Under verifyAstChanges, records member as chosen for n, or for the node n stands for.
     private static void recordMember(final Node n, final Executable member) {
         if (VERIFY_AST_CHANGES) {
-            (n.containsData(REWRITTEN_FROM) ? n.getData(REWRITTEN_FROM) : n).setData(CHOSEN_MEMBER, member);
+            standsFor(n).setData(CHOSEN_MEMBER, member);
         }
+    }
+
+    // The node the user wrote that n was rewritten or lowered from, else n.
+    private static Node standsFor(final Node n) {
+        if (n.containsData(REWRITTEN_FROM)) {
+            return n.getData(REWRITTEN_FROM);
+        }
+        return n.containsData(OperatorLowering.LOWERED_FROM) ? n.getData(OperatorLowering.LOWERED_FROM) : n;
     }
 
     // Compares TypeAttributor's types and members with the visit's on the nodes the user wrote; reports every
@@ -528,8 +543,10 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             }
 
             new PythonCallPass(this.queryScopeVariables).apply(expr);
+            new OperatorLowering().apply(expr);
 
-            Class<?> type = expr.accept(typeRecorder, VisitArgs.FULL);
+            // lowering may have replaced the root
+            Class<?> type = wrapperNode.getChildNodes().get(0).accept(typeRecorder, VisitArgs.FULL);
 
             if (type == null) {
                 throw new IllegalStateException("Parser returned null type!");
@@ -1244,7 +1261,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             rewrittenFrom(equalsExpr, n);
 
             final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
-            newExpr.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
+            newExpr.setData(OperatorLowering.NEGATED_EQUALS, true);
             replaceChildExpression(origParent, n, newExpr);
             return newExpr.accept(typeRecorder, args);
         }
@@ -1301,7 +1318,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final Class<?> ret = getTypeWithCaching(n.getExpression());
 
-        final boolean isNonequalOpOverload = n.containsData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG);
+        final boolean isNonequalOpOverload = n.containsData(OperatorLowering.NEGATED_EQUALS);
         if (isNonequalOpOverload) {
             Assert.equals(ret, "ret", boolean.class, "boolean.class");
         }
@@ -1318,7 +1335,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                 final String methodName = methodCall.getNameAsString();
                 if (!"eq".equals(methodName) && !"isNull".equals(methodName)) {
                     throw new IllegalStateException(
-                            "Unexpected node with BINARY_OP_NEQ_CONVERSION_FLAG: " + methodCall);
+                            "Unexpected node with NEGATED_EQUALS: " + methodCall);
                 }
             }
 
@@ -1444,7 +1461,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
                 final String unboxingMethodName = unboxedExprType.getSimpleName() + "Cast";
                 final MethodCallExpr unboxingCastExpr = new MethodCallExpr(unboxingMethodName, origExprToCast);
-                unboxingCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
+                unboxingCastExpr.setData(OperatorLowering.NO_ARGUMENT_CONVERSION, true);
                 // Set the unboxing MethodCallExpr as the target of the original CastExpr 'n'.
                 // Next, the CastExpr is replaced with another MethodCallExpr.
                 n.setExpression(unboxingCastExpr);
@@ -1479,7 +1496,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             rewrittenFrom(primitiveCastExpr, n);
             if (ret.equals(unboxedExprType)) {
                 // tell parser not to rewrite this method call (only needed when unboxing)
-                primitiveCastExpr.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
+                primitiveCastExpr.setData(OperatorLowering.NO_ARGUMENT_CONVERSION, true);
             }
             replaceChildExpression(origParent, n, primitiveCastExpr);
             Class<?> primitiveCastMethodCallReturnType = primitiveCastExpr.accept(typeRecorder, args);
@@ -1504,7 +1521,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         // If the expression is anything more complex than a simple name or literal, then enclose it in parentheses to
         // ensure the order of operations is not altered.
-        if (!isAssociativitySafeExpression(origExprToCast)) {
+        if (!isAssociativitySafeExpression(origExprToCast) || parenthesizedBeforeLowering(n, origExprToCast)) {
             // TODO: unclear whether this matters with AST modifications/pretty printing,
             // but it's required for compatibility w/ original 'printer' method.
             EnclosedExpr newExpr = new EnclosedExpr(origExprToCast);
@@ -1532,6 +1549,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
     private static boolean isAssociativitySafeExpression(Expression expr) {
         return (expr instanceof NameExpr) || (expr instanceof LiteralExpr) || (expr instanceof EnclosedExpr)
                 || (expr instanceof MethodCallExpr);
+    }
+
+    // PARITY(DH-24517): keeps the parentheses a cast put around an operand before OperatorLowering, which a call never
+    // needs. A cast the user wrote saw its operand as written; one the parser adds (isNull's Object cast, the Boolean
+    // wrap) saw operands its type-only visits had rewritten, and those never rewrote a binary operator.
+    private static boolean parenthesizedBeforeLowering(final CastExpr cast, final Expression operand) {
+        if (!operand.containsData(OperatorLowering.LOWERED_FROM)) {
+            return false;
+        }
+        return cast.containsData(TypeAttributor.TYPE)
+                || operand.getData(OperatorLowering.LOWERED_FROM) instanceof BinaryExpr;
     }
 
     /**
@@ -1962,6 +1990,18 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(MethodCallExpr n, VisitArgs args) {
+        if (n.containsData(OperatorLowering.LOWERED_FROM)
+                && n.getData(OperatorLowering.LOWERED_FROM) instanceof BinaryExpr) {
+            // PARITY(DH-24517): as visit(BinaryExpr) did before OperatorLowering, visit the operands first, so their
+            // methods are recorded and their rewrites done before the call's; a type-only visit stops there, as the
+            // operator was not yet a call.
+            for (final Expression operand : List.copyOf(n.getArguments())) {
+                typeByVisit(operand);
+            }
+            if (!args.isFullVisit()) {
+                return ((Method) n.getData(TypeAttributor.MEMBER)).getReturnType();
+            }
+        }
 
         // A query-scope variable holding a box is read as its primitive; cast it back to its box to call a method on
         // it. A cast records no method invocation, and its type name cannot be shadowed by a column.
@@ -2016,8 +2056,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final Class<?>[][] typeArguments = getTypeArguments(argExpressions);
 
         final String methodName = n.getNameAsString();
-        final Method method = overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments);
-        recordMember(n, method);
+        final Method method;
+        if (n.containsData(OperatorLowering.LOWERED_FROM)) {
+            // bound by TypeAttributor; under verifyAstChanges also resolved by name, for checkTypes to compare
+            method = (Method) n.getData(TypeAttributor.MEMBER);
+            if (VERIFY_AST_CHANGES) {
+                recordMember(n, overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments));
+            }
+        } else {
+            method = overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments);
+            recordMember(n, method);
+        }
 
 
         // TODO: we can swap out method calls for better ones here, e.g. python functions to Java ones, or
@@ -2030,7 +2079,7 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         final Expression[] convertedArgExpressions;
 
         // now do some parameter conversions...
-        if (!n.containsData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG)) {
+        if (!n.containsData(OperatorLowering.NO_ARGUMENT_CONVERSION)) {
             convertedArgExpressions =
                     convertParameters(method, argumentTypes, expressionTypes, typeArguments, argExpressions);
         } else {
@@ -2792,47 +2841,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
      * These are {@link DataKey DataKeys} used for internal data that control the QueryLanguageParser's behavior.
      */
     private static class QueryLanguageParserDataKeys {
-        /**
-         * This key is used to store a flag indicating that a logical complement expr (e.g. "!(a==b)") has been inserted
-         * by the parser and should *NOT* be replaced with an operator overload. In other words, it's used to ensure
-         * "a!=b" is transformed first into "!(a==b)" and then into "!(equals(a, b))", but not further transformed into
-         * "not(equals(a, b))".
-         * <p>
-         * To set this flag on a node, use:
-         * 
-         * <pre>
-         * node.setData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG, true);
-         * </pre>
-         *
-         * To check whether this flag is set on a node, use:
-         * 
-         * <pre>
-         * n.containsData(QueryLanguageParserDataKeys.BINARY_OP_NEQ_CONVERSION_FLAG);
-         * </pre>
-         */
-        private static final DataKey<Boolean> BINARY_OP_NEQ_CONVERSION_FLAG = new DataKey<>() {};
-
-        /**
-         * This key is used to store a flag indicating that arguments must not be modified for a method call (i.e.,
-         * {@link #convertParameters} should be skipped). This is used to ensure that {@code (int) myInteger} is
-         * rewritten to {@code intCast(myInteger)} and not {@code intCast(myInteger.longValue()}, which is what normally
-         * would happen because the parser will prefer a method call with primitive arguments over a method call with
-         * reference arguments when possible.
-         * <p>
-         * To set this flag on a node, use:
-         * 
-         * <pre>
-         * node.setData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG, true);
-         * </pre>
-         *
-         * To check whether this flag is set on a node, use:
-         * 
-         * <pre>
-         * n.containsData(QueryLanguageParserDataKeys.NO_PARAMETER_REWRITING_FLAG);
-         * </pre>
-         */
-        private static final DataKey<Boolean> NO_PARAMETER_REWRITING_FLAG = new DataKey<>() {};
-
         /**
          * This key is used to store the {@link PyCallableDetails} for a Python method that has been transformed into a
          * more complex expression. For example, {@code myPyObj.myPyMethod()} will be transformed into

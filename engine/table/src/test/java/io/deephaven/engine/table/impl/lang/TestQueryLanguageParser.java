@@ -2100,6 +2100,99 @@ public class TestQueryLanguageParser {
         assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
+    // Operators, casts and indexing over operands of each kind, with the methods recorded in order: today's output,
+    // which lowering them before the visit (DH-24517) must keep. Functions of QueryLanguageFunctionUtils unqualified.
+    @Test
+    public void testOperatorOutputAndMethodOrder() throws Exception {
+        final Map<String, Class<?>> declared = Map.of("myPyBoolObj", Boolean.class, "myPyInt", int.class);
+        final List<String> mismatches = new ArrayList<>();
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            declared.forEach((name, returnType) -> {
+                variables.put(name, PyCallableWrapper.class);
+                ExecutionContext.getContext().getQueryScope().putParam(name,
+                        new PyCallableWrapperDummyImpl(List.of(int.class)) {
+                            @Override
+                            public Signature getSignature() {
+                                return new Signature(List.of(new Parameter("x", Set.of(int.class))), returnType);
+                            }
+                        });
+            });
+            for (final String[] c : new String[][] {
+                    // a binary operand under the Boolean wrap
+                    {"myBoolean ? myInt == 1 : myBooleanObj", "myBoolean ? (Boolean) (eq(myInt, 1)) : myBooleanObj",
+                            "eq"},
+                    {"myBoolean ? myInt != 1 : myBooleanObj", "myBoolean ? (Boolean) (!eq(myInt, 1)) : myBooleanObj",
+                            "eq"},
+                    {"myBoolean ? myIntObj == null : myBooleanObj",
+                            "myBoolean ? (Boolean) (isNull((java.lang.Object) myIntObj)) : myBooleanObj",
+                            "Basic.isNull"},
+                    {"myBoolean ? myInt < 2 : myBooleanObj", "myBoolean ? (Boolean) (less(myInt, 2)) : myBooleanObj",
+                            "less"},
+                    {"myBoolean ? -myInt > 0 : myBooleanObj",
+                            "myBoolean ? (Boolean) (greater(negate(myInt), 0)) : myBooleanObj", "negate, greater"},
+                    {"myBoolean ? myBooleanObj : myInt == 1", "myBoolean ? myBooleanObj : (Boolean) (eq(myInt, 1))",
+                            "eq"},
+                    {"myBoolean ? myPyBoolObj(1) == true : myBooleanObj",
+                            "myBoolean ? (Boolean) (eq((java.lang.Boolean) myPyBoolObj.call(1), true)) : myBooleanObj",
+                            "eq"},
+                    {"(Object) (myInt + 1)", "(Object) (plus(myInt, 1))", "plus"},
+                    // unary operators, casts and indexing, including the calls the parser adds inside them
+                    {"-myIntObj", "negate(myIntObj.intValue())", "Integer.intValue, negate"},
+                    {"(long) myIntObj", "longCast(intCast(myIntObj))", "intCast, longCast"},
+                    {"-myString.length()", "negate(myString.length())", "negate, String.length"},
+                    {"(long) myString.length()", "longCast(myString.length())", "longCast, String.length"},
+                    {"-(myInt + 1)", "negate((plus(myInt, 1)))", "negate, plus"},
+                    {"(int) -myDouble", "intCast(negate(myDouble))", "intCast, negate"},
+                    {"!(myInt > 1)", "!(greater(myInt, 1))", "greater"},
+                    {"(long) myIntVector[0]", "longCast(myIntVector.get(longCast(0)))", "longCast, IntVector.get"},
+                    {"-myIntVector[0]", "negate(myIntVector.get(longCast(0)))", "negate, IntVector.get, longCast"},
+                    // binary operators: operands first, argument conversions after
+                    {"myString.length() + myString.length()", "plus(myString.length(), myString.length())",
+                            "String.length, plus"},
+                    {"myIntVector + 1", "plusArray(VectorConversions.nullSafeVectorToArray(myIntVector), 1)",
+                            "plusArray, VectorConversions.nullSafeVectorToArray"},
+                    {"myIntVector[0] + myIntVector[1]",
+                            "plus(myIntVector.get(longCast(0)), myIntVector.get(longCast(1)))",
+                            "IntVector.get, longCast, plus"},
+                    {"myIntObj + myIntObj", "plus(myIntObj.intValue(), myIntObj.intValue())", "plus, Integer.intValue"},
+                    {"myIntObj != null", "!isNull((java.lang.Object) myIntObj)", "Basic.isNull"},
+                    {"myIntVector[0] == null", "isNull(myIntVector.get(longCast(0)))",
+                            "IntVector.get, longCast, Basic.isNull"},
+                    // Python calls as operands
+                    {"myPyBoolObj(1) == myBooleanObj", "eq((java.lang.Boolean) myPyBoolObj.call(1), myBooleanObj)",
+                            "eq"},
+                    {"myPyBoolObj(1) == true", "eq((java.lang.Boolean) myPyBoolObj.call(1), true)", "eq"},
+                    {"myPyBoolObj(1) && myBoolean", "(java.lang.Boolean) myPyBoolObj.call(1) && myBoolean", ""},
+                    {"!myPyBoolObj(1)", "not((java.lang.Boolean) myPyBoolObj.call(1))", "not"},
+                    {"myPyBoolObj(1) == null", "isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
+                    {"myPyBoolObj(1) != null", "!isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
+                    {"myPyInt(1) + 1", "plus(intCast(myPyInt.call(1)), 1)", "intCast, plus"},
+                    {"-myPyInt(1)", "negate(intCast(myPyInt.call(1)))", "negate, intCast"},
+                    {"(long) myPyInt(1)", "longCast(intCast(myPyInt.call(1)))", "longCast, intCast"}}) {
+                try {
+                    // no idempotence check, as in production (FormulaAnalyzer)
+                    final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
+                            staticImports, variables, variableParameterizedTypes,
+                            QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
+                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult();
+                    final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
+                            .map(m -> m.getDeclaringClass().getSimpleName().equals("QueryLanguageFunctionUtils")
+                                    ? m.getName()
+                                    : m.getDeclaringClass().getSimpleName() + "." + m.getName())
+                            .collect(Collectors.joining(", "));
+                    if (!c[1].equals(r.getConvertedExpression()) || !c[2].equals(methods)) {
+                        mismatches.add(c[0] + "\n    expected " + c[1] + "  [" + c[2] + "]\n    actual   "
+                                + r.getConvertedExpression() + "  [" + methods + "]");
+                    }
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
+                }
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     // A null test or a Boolean-boxed conditional branch is parenthesized by what the operand becomes, not by how the
     // user wrote it: an index into a map becomes a get call, which needs none.
     @Test
