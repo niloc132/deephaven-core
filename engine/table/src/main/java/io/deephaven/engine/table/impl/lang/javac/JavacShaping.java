@@ -87,7 +87,6 @@ import io.deephaven.base.verify.Assert;
 import io.deephaven.configuration.Configuration;
 import io.deephaven.engine.table.impl.lang.FormulaMethodInvocations;
 import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
-import io.deephaven.engine.table.impl.lang.pass.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;

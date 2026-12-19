@@ -1,7 +1,7 @@
 //
 // Copyright (c) 2016-2026 Deephaven Data Labs and Patent Pending
 //
-package io.deephaven.engine.table.impl.lang.pass;
+package io.deephaven.engine.table.impl.lang.javac;
 
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
