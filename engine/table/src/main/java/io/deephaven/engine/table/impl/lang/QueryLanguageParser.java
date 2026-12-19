@@ -205,73 +205,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
         }
     }
 
-    /**
-     * Under verifyAstChanges, for an expression TypeAttributor rejects: the parser's own visit, typing nodes by
-     * visiting them as it did before TypeAttributor, must fail too, with one of the reported failures' exceptions (the
-     * same class and message), or a cause the parser wrapped in "Cannot resolve scope", which TypeAttributor reports
-     * bare. A field error's Scope line may differ: the parser prints the scope rewritten, TypeAttributor as written. An
-     * intersection cast with an unresolved bound may be accepted by the parser, which left the bounds to javac.
-     * <p>
-     * Only the failure matching the parser's first error is compared; the parser stops there, so a spurious failure
-     * reported beside a real one goes unchecked (open item 38 of DH-24517: re-parse each further failure on its own).
-     */
-    private void checkFailures(final Expression root) {
-        final List<Node> reported = TypeAttributor.reportedFailures(root);
-        final Throwable parserError;
-        ignoreRecordedTypes = true;
-        try {
-            root.accept(typeRecorder, VisitArgs.FULL);
-            if (reported.stream().allMatch(n -> n instanceof CastExpr
-                    && ((CastExpr) n).getType().isIntersectionType())) {
-                // an unresolved intersection bound, which the parser left for javac to reject
-                return;
-            }
-            throw new FailureMismatch("Type attributor rejects " + root + ", which the parser accepts", null);
-        } catch (FailureMismatch e) {
-            throw e;
-        } catch (Throwable e) {
-            parserError = e;
-        } finally {
-            ignoreRecordedTypes = false;
-        }
-        // the parser wraps an error inside a field access's scope in "Cannot resolve scope"; TypeAttributor reports the
-        // error itself, so a cause under those wrappers also matches
-        final List<Throwable> parserErrors = new ArrayList<>();
-        for (Throwable e = parserError; e != null; e = e.getCause()) {
-            parserErrors.add(e);
-            if (!(e instanceof ParserResolutionFailure)
-                    || !String.valueOf(e.getMessage()).startsWith("Cannot resolve scope.")) {
-                break;
-            }
-        }
-        final List<String> recorded = new ArrayList<>();
-        for (final Node n : reported) {
-            final RuntimeException failure = n.getData(TypeAttributor.FAILURE);
-            for (final Throwable e : parserErrors) {
-                if (failure.getClass() == e.getClass()
-                        && Objects.equals(withoutScopeLine(failure.getMessage()), withoutScopeLine(e.getMessage()))) {
-                    return;
-                }
-            }
-            recorded.add(n + ": " + failure);
-        }
-        throw new FailureMismatch("Type attributor's failures differ from the parser's error " + parserError
-                + ":\n    " + String.join("\n    ", recorded), parserError);
-    }
-
-    // A field or scope error's message without its Scope line, which the parser prints rewritten (plus(a, b)) and
-    // TypeAttributor as written (a + b).
-    private static String withoutScopeLine(final String message) {
-        return message == null ? null : message.replaceAll("\n    Scope      : [^\n]*", "");
-    }
-
-    /** A difference between TypeAttributor's failures and the parser's error; escapes the parse's own handling. */
-    private static final class FailureMismatch extends AssertionError {
-        private FailureMismatch(final String message, final Throwable cause) {
-            super(message, cause);
-        }
-    }
-
     /** The method or constructor the parser chose for a node the user wrote, recorded under verifyAstChanges. */
     private static final DataKey<Executable> CHOSEN_MEMBER = new DataKey<>() {};
 
@@ -533,9 +466,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             // an expression the type pass rejects reports every error it found
             final List<Node> failures = TypeAttributor.reportedFailures(expr);
             if (!failures.isEmpty()) {
-                if (VERIFY_AST_CHANGES) {
-                    checkFailures(expr);
-                }
                 throw failures.size() == 1
                         ? failures.get(0).getData(TypeAttributor.FAILURE)
                         : new ParseFailures(failures.stream().map(n -> n.getData(TypeAttributor.FAILURE))
@@ -612,9 +542,6 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
                     isConstantValueExpression, shiftedColumnDefinitions, timeConversionResult,
                     formulaMethodInvocations);
         } catch (Throwable e) {
-            if (e instanceof FailureMismatch) {
-                throw (FailureMismatch) e;
-            }
             if (unboxArguments && !manifestRecorded && ParserOutputManifest.enabled()) {
                 recordManifest(inputExpression, "throws=" + e.getClass().getName() + "\nmessage="
                         + ParserOutputManifest.withoutStackFrames(String.valueOf(e.getMessage())));
@@ -900,12 +827,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     private final HashMap<Node, Class<?>> visitedTypes = new HashMap<>();
 
-    /** Set while checkFailures runs the parser as it was before TypeAttributor, under verifyAstChanges. */
-    private boolean ignoreRecordedTypes;
-
     // A node's type without a full visit: TypeAttributor's, else a type-only visit, which may rewrite the node.
     private Class<?> typeOnly(final Node n) {
-        if (!ignoreRecordedTypes && n.containsData(TypeAttributor.TYPE)) {
+        if (n.containsData(TypeAttributor.TYPE)) {
             if (VERIFY_AST_CHANGES && n instanceof com.github.javaparser.ast.type.Type) {
                 // a type name's visit rewrites nothing (a cast's type prints the same either way), so visit it too
                 // for checkTypes to compare: a cast's target is otherwise never visited
@@ -1181,45 +1105,19 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
     @Override
     public Class<?> visit(ArrayAccessExpr n, VisitArgs args) {
-        /*
-         * ArrayAccessExprs are permitted even when the 'array' is not really an array. The main use of this is for
-         * Vectors, such as:
-         *
-         * t.view("Date", "Price").updateView("Return=Price/Price_[i-1]").
-         *
-         * The "Price_[i-1]" is translated to "Price.get(i-1)". But we do this generically, not just for Vectors. As an
-         * example, this works (column Blah will be set to "hello"):
-         *
-         * map = new HashMap(); map.put("a", "hello") t = emptyTable(1).update("Blah=map[`a`]")
-         *
-         * As of July 2017, I don't know if anyone uses this, or if it has ever been advertised.
-         */
-
-        if (n.getName() instanceof LiteralExpr) { // a sanity check
-            throw new IllegalStateException("Invalid expression: indexing into literal value");
+        final Class<?> type = typeOnly(n.getName());
+        if (!type.isArray()) {
+            // OperatorLowering made indexing anything else a get call
+            throw new IllegalStateException("Indexing not lowered: " + n);
         }
-
-        Class<?> type = typeOnly(n.getName());
-
-        if (type.isArray()) {
-            n.getName().accept(typeRecorder, args);
-            n.getIndex().accept(typeRecorder, args);
-
-            return type.getComponentType();
-        } else {
-            // An array access on something that's not an array should be replaced with a MethodCallExpr calling get()
-            final Node origParent = n.getParentNode().orElseThrow();
-            final MethodCallExpr newExpr = new MethodCallExpr(n.getName(), "get", NodeList.nodeList(n.getIndex()));
-            rewrittenFrom(newExpr, n);
-            replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(typeRecorder, args);
-        }
+        n.getName().accept(typeRecorder, args);
+        n.getIndex().accept(typeRecorder, args);
+        return type.getComponentType();
     }
 
     @Override
     public Class<?> visit(final BinaryExpr n, VisitArgs args) {
         BinaryExpr.Operator op = n.getOperator();
-        final Node origParent = n.getParentNode().orElseThrow();
 
         Class<?> lhType = typeByVisit(n.getLeft());
         Class<?> rhType = typeByVisit(n.getRight());
@@ -1253,108 +1151,21 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
             return boolean.class;
         }
 
-        // Replace `x!=y` with `!(x==y)`.
-        // (QueryLanguageFunctionUtils only has `eq()` methods, not `neq()`, since `!eq()` is sufficient.)
-        if (op == BinaryExpr.Operator.NOT_EQUALS) {
-            // Update the AST -- create an EQUALS BinaryExpr, then invert its result.
-            final BinaryExpr equalsExpr = new BinaryExpr(n.getLeft(), n.getRight(), BinaryExpr.Operator.EQUALS);
-            rewrittenFrom(equalsExpr, n);
-
-            final UnaryExpr newExpr = new UnaryExpr(equalsExpr, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
-            newExpr.setData(OperatorLowering.NEGATED_EQUALS, true);
-            replaceChildExpression(origParent, n, newExpr);
-            return newExpr.accept(typeRecorder, args);
-        }
-
-        if (op == BinaryExpr.Operator.EQUALS) {
-            // Note that `isNull()` is the only method used here that's not from QueryLanguageFunctionUtils.
-            if (leftExpr.isNullLiteralExpr()) {
-                if (args.isFullVisit()) {
-                    final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", rightExpr);
-                    rewrittenFrom(isNullExpr, n);
-                    replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(typeRecorder, args);
-                }
-                return boolean.class;
-            }
-            if (rightExpr.isNullLiteralExpr()) {
-                if (args.isFullVisit()) {
-                    final MethodCallExpr isNullExpr = new MethodCallExpr("isNull", leftExpr);
-                    rewrittenFrom(isNullExpr, n);
-                    replaceChildExpression(origParent, n, isNullExpr);
-                    return isNullExpr.accept(typeRecorder, args);
-                }
-                return boolean.class;
-            }
-        }
-
-        boolean isArray = lhType.isArray() || rhType.isArray() || isTypedVector(lhType) || isTypedVector(rhType);
-
-        String methodName = getOperatorName(op) + (isArray ? "Array" : "");
-
-        if (args.isFullVisit()) {
-            final MethodCallExpr binaryOpOverloadMethod = new MethodCallExpr(methodName, n.getLeft(), n.getRight());
-            rewrittenFrom(binaryOpOverloadMethod, n);
-            replaceChildExpression(origParent, n, binaryOpOverloadMethod); // Replace the BinaryExpr with a method call,
-                                                                           // e.g. `x==y` --> `eq(x, y)`
-            return binaryOpOverloadMethod.accept(typeRecorder, args);
-        }
-
-        return overloadResolver.resolveMethod(null, methodName, new Class[] {lhType, rhType},
-                getTypeArguments(n.getLeft(), n.getRight())).getReturnType();
+        // OperatorLowering made every other operator a call of its function
+        throw new IllegalStateException("Operator not lowered: " + n);
     }
 
     @Override
     public Class<?> visit(UnaryExpr n, VisitArgs args) {
-        final String opName;
-
-        if (n.getOperator() == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
-            opName = "not";
-        } else if (n.getOperator() == UnaryExpr.Operator.MINUS) {
-            opName = "negate";
-        } else {
-            throw new UnsupportedOperationException("Unary operation (" + n.getOperator().name() + ") not supported");
-        }
-
         final Class<?> ret = getTypeWithCaching(n.getExpression());
-
-        final boolean isNonequalOpOverload = n.containsData(OperatorLowering.NEGATED_EQUALS);
-        if (isNonequalOpOverload) {
-            Assert.equals(ret, "ret", boolean.class, "boolean.class");
+        if (!boolean.class.equals(ret)) {
+            // OperatorLowering made it not() or negate() on anything else
+            throw new IllegalStateException("Unary operator not lowered: " + n);
         }
-
-        if (boolean.class.equals(ret)) {
-            // primitive booleans don't need a 'not()' method; they can't be null anyway
-            final Class<?> retForCheck = n.getExpression().accept(typeRecorder, args);
-            Assert.equals(retForCheck, "retForCheck", ret, "ret");
-
-            if (isNonequalOpOverload && args.isFullVisit()) {
-                // sanity checks -- the inner expression *must* be a BinaryExpr (for ==), and it must be replaced in
-                // this UnaryExpr with a MethodCallExpr (for "eq()" or possibly "isNull()").
-                final MethodCallExpr methodCall = (MethodCallExpr) n.getExpression();
-                final String methodName = methodCall.getNameAsString();
-                if (!"eq".equals(methodName) && !"isNull".equals(methodName)) {
-                    throw new IllegalStateException(
-                            "Unexpected node with NEGATED_EQUALS: " + methodCall);
-                }
-            }
-
-            return ret;
-        }
-
-        final Node origParent = n.getParentNode().orElseThrow();
-        Expression operand = n.getExpression();
-        if (n.getOperator() == UnaryExpr.Operator.MINUS && TypeUtils.isBoxedType(ret)) {
-            // unbox to the operand's own primitive type, so that we and javac resolve the same overload
-            operand = new MethodCallExpr(operand, TypeUtils.getUnboxedType(ret).getName() + "Value");
-        }
-        final MethodCallExpr unaryOpOverloadMethod = new MethodCallExpr(opName, operand);
-        rewrittenFrom(unaryOpOverloadMethod, n);
-        replaceChildExpression(origParent, n, unaryOpOverloadMethod);
-
-        // Descend into the new method call expression. This should not make further changes,
-        // since the original expression was visited by getTypeWithCaching at the beginning of this method.
-        return unaryOpOverloadMethod.accept(typeRecorder, args);
+        // a primitive boolean needs no not() method; it can't be null
+        final Class<?> retForCheck = n.getExpression().accept(typeRecorder, args);
+        Assert.equals(retForCheck, "retForCheck", ret, "ret");
+        return ret;
     }
 
     @Override

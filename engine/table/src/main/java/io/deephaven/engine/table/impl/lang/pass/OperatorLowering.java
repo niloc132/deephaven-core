@@ -32,9 +32,6 @@ public final class OperatorLowering {
     /** On a call this pass created: the operator, cast or indexing it replaced. */
     public static final DataKey<Node> LOWERED_FROM = new DataKey<>() {};
 
-    /** On the {@code !} that {@code a != b} becomes; its operand is the {@code eq} or {@code isNull} call. */
-    public static final DataKey<Boolean> NEGATED_EQUALS = new DataKey<>() {};
-
     /**
      * On a cast function call whose argument must not be converted for its parameter, so that {@code (int) myInteger}
      * stays {@code intCast(myInteger)} instead of {@code intCast(myInteger.intValue())}.
@@ -82,7 +79,6 @@ public final class OperatorLowering {
         }
         final UnaryExpr not = new UnaryExpr(call, UnaryExpr.Operator.LOGICAL_COMPLEMENT);
         not.setData(TypeAttributor.TYPE, boolean.class);
-        not.setData(NEGATED_EQUALS, true);
         replace(n, not);
     }
 
