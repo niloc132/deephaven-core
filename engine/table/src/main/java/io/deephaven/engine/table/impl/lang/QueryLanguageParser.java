@@ -222,9 +222,6 @@ public final class QueryLanguageParser {
 
         final String inputExpression = expression;
         boolean manifestRecorded = false;
-        if (unboxArguments && ParserJavacBindings.enabled()) { // TODO BEFORE MERGE: remove with ParserJavacBindings
-            OverloadResolver.drainTies();
-        }
 
         // Convert backticks *before* converting single equals!
         // Backticks must be converted first in order to properly identify single-equals signs within

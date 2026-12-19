@@ -8,7 +8,6 @@ import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser.QueryLanguageParseException;
 import io.deephaven.engine.testutil.junit4.EngineCleanup;
 import io.deephaven.engine.util.TableTools;
-import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 
@@ -67,20 +66,16 @@ public class TestQueryLanguageParserAmbiguousOverloads {
                 + ", resolved to " + result.formulaMethodInvocations().getUsedMethods());
     }
 
-    // TODO BEFORE MERGE: enable the three parser tests once the parser rejects ambiguous calls (step 4).
-    @Ignore("parser picks by reflection order")
     @Test
     public void testParserRejectsAmbiguousScopedCall() {
         assertParserRejects("Amb.g(y)", Amb.class, false);
     }
 
-    @Ignore("parser picks by reflection order")
     @Test
     public void testParserRejectsAmbiguousScopedCallReversedDeclarations() {
         assertParserRejects("AmbReversed.g(y)", AmbReversed.class, false);
     }
 
-    @Ignore("parser picks by reflection order")
     @Test
     public void testParserRejectsAmbiguousStaticImportCall() {
         assertParserRejects("g(y)", Amb.class, true);

@@ -11,7 +11,6 @@ import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
-import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
@@ -52,8 +51,7 @@ import java.util.stream.Collectors;
  * constructors it recorded with those javac binds when it compiles the printed source. Off unless the
  * {@code DH_PARSER_JAVAC_DIR} environment variable names a directory; each JVM then writes one file there. A line is:
  * status, expression, then details, tab-separated. Statuses: SAME, DIFF (parser-only and javac-only bindings), ERROR
- * (javac rejects the source). A TIE line follows any expression where the parser chose a method that is not more
- * specific than every other candidate.
+ * (javac rejects the source).
  * <p>
  * The source is compiled as {@code return <source>;} in a static method of a class with the parser's imports and one
  * static field per variable, so bindings can differ from a real formula class where the template declares variables
@@ -84,7 +82,6 @@ final class ParserJavacBindings {
             final Map<String, Class<?>[]> variableTypeArguments,
             final Set<String> variablesUsed,
             final FormulaMethodInvocations invocations) {
-        final List<String> ties = OverloadResolver.drainTies();
         final String unit = wrap(source, packageImports, classImports, staticImports, variables,
                 variableTypeArguments, variablesUsed);
         synchronized (ParserJavacBindings.class) {
@@ -92,11 +89,7 @@ final class ParserJavacBindings {
                 return;
             }
         }
-        final StringBuilder out = new StringBuilder(compare(expression, unit, invocations));
-        for (final String tie : new TreeSet<>(ties)) {
-            out.append("\nTIE\t").append(escape(expression)).append('\t').append(escape(tie));
-        }
-        write(out.toString());
+        write(compare(expression, unit, invocations));
     }
 
     // The compilation unit holding source, with a field for each variable it reads; a variable whose type or name it

@@ -140,37 +140,20 @@ public final class OverloadResolver {
             }
         }
 
-        if (NOTE_TIES) {
-            for (final Method other : acceptableMethods) {
-                if (other == bestMethod) {
-                    continue;
-                }
-                String tie;
-                try {
-                    tie = isMoreSpecificMethod(other, bestMethod, paramTypes) ? null : "not more specific than";
-                } catch (RuntimeException e) {
-                    tie = "comparison threw " + e + " against";
-                }
-                if (tie != null) {
-                    TIES.get().add(methodName + '(' + paramsTypesToString(paramTypes) + "): chose " + bestMethod
-                            + ", " + tie + ' ' + other);
-                }
+        // as javac, a call none of whose candidates is more specific than every other is ambiguous
+        for (final Method other : acceptableMethods) {
+            if (other != bestMethod && !isMoreSpecificMethod(other, bestMethod, paramTypes)) {
+                throw ambiguous(methodName, paramTypes, bestMethod, other);
             }
         }
 
         return bestMethod;
     }
 
-    // TODO BEFORE MERGE: remove with ParserJavacBindings (DH-24517 item 46a). Notes each choice whose method is not
-    // more specific than every other candidate, when DH_PARSER_JAVAC_DIR is set.
-    private static final boolean NOTE_TIES = System.getenv("DH_PARSER_JAVAC_DIR") != null;
-    private static final ThreadLocal<List<String>> TIES = ThreadLocal.withInitial(ArrayList::new);
-
-    /** TODO BEFORE MERGE: remove with ParserJavacBindings. The ties noted on this thread since the last call. */
-    public static List<String> drainTies() {
-        final List<String> ties = new ArrayList<>(TIES.get());
-        TIES.get().clear();
-        return ties;
+    private static QueryLanguageParser.ParserResolutionFailure ambiguous(final String name,
+            final Class<?>[] paramTypes, final Executable first, final Executable second) {
+        return new QueryLanguageParser.ParserResolutionFailure("Reference to " + name + '('
+                + paramsTypesToString(paramTypes) + ") is ambiguous: both " + first + " and " + second + " match");
     }
 
     /**
@@ -374,6 +357,12 @@ public final class OverloadResolver {
         for (final Constructor<?> constructor : acceptableConstructors) {
             if (bestConstructor == null || isMoreSpecificConstructor(bestConstructor, constructor, paramTypes)) {
                 bestConstructor = constructor;
+            }
+        }
+
+        for (final Constructor<?> other : acceptableConstructors) {
+            if (other != bestConstructor && !isMoreSpecificConstructor(other, bestConstructor, paramTypes)) {
+                throw ambiguous(scope.getName(), paramTypes, bestConstructor, other);
             }
         }
 
