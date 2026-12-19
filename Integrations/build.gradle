@@ -113,6 +113,10 @@ def runInDocker = { String name, String sourcePath, List<String> command, Closur
             if (providers.environmentVariable('DH_PARSER_MANIFEST_DIR').isPresent()) {
                 environmentVariable 'DH_PARSER_MANIFEST_DIR', '/out/parser-manifest'
             }
+            // TODO BEFORE MERGE (DH-24517): remove with ParserJavacBindings.
+            if (providers.environmentVariable('DH_PARSER_JAVAC_DIR').isPresent()) {
+                environmentVariable 'DH_PARSER_JAVAC_DIR', '/out/parser-javac'
+            }
 
             workingDir '/python'
 
