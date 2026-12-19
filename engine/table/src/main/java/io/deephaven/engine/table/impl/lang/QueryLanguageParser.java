@@ -1868,8 +1868,9 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final String methodName = n.getNameAsString();
         final Method method;
-        if (n.containsData(OperatorLowering.LOWERED_FROM)) {
-            // bound by TypeAttributor; under verifyAstChanges also resolved by name, for checkTypes to compare
+        if (n.containsData(TypeAttributor.MEMBER)) {
+            // the user's call or a lowered one, bound by TypeAttributor; under verifyAstChanges also resolved by name,
+            // for checkTypes to compare. A call the visit creates is resolved by name.
             method = (Method) n.getData(TypeAttributor.MEMBER);
             if (VERIFY_AST_CHANGES) {
                 recordMember(n, overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments));
@@ -2190,8 +2191,17 @@ public final class QueryLanguageParser extends GenericVisitorAdapter<Class<?>, Q
 
         final Class<?>[][] typeArguments = getTypeArguments(expressions);
 
-        final Constructor<?> constructor = overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments);
-        recordMember(n, constructor);
+        final Constructor<?> constructor;
+        if (n.containsData(TypeAttributor.MEMBER)) {
+            // bound by TypeAttributor; under verifyAstChanges also resolved, for checkTypes to compare
+            constructor = (Constructor<?>) n.getData(TypeAttributor.MEMBER);
+            if (VERIFY_AST_CHANGES) {
+                recordMember(n, overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments));
+            }
+        } else {
+            constructor = overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments);
+            recordMember(n, constructor);
+        }
         formulaMethodInvocations.add(constructor);
 
         final Class<?>[] argumentTypes = constructor.getParameterTypes();
