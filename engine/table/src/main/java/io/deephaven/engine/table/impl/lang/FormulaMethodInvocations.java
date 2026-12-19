@@ -3,6 +3,8 @@
 //
 package io.deephaven.engine.table.impl.lang;
 
+import io.deephaven.util.annotations.InternalUseOnly;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.LinkedHashSet;
@@ -32,15 +34,18 @@ public class FormulaMethodInvocations {
         return usedImplicitCalls;
     }
 
-    void add(final Method method) {
+    @InternalUseOnly
+    public void add(final Method method) {
         usedMethods.add(method);
     }
 
-    void add(final Constructor<?> constructor) {
+    @InternalUseOnly
+    public void add(final Constructor<?> constructor) {
         usedConstructors.add(constructor);
     }
 
-    void setUsedImplicitCall() {
+    @InternalUseOnly
+    public void setUsedImplicitCall() {
         this.usedImplicitCalls = true;
     }
 }
