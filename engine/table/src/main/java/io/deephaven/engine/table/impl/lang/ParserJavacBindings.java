@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -47,11 +48,13 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * TODO BEFORE MERGE: remove (DH-24517 item 46a). Compares, for every expression the parser accepts, the methods and
- * constructors it recorded with those javac binds when it compiles the printed source. Off unless the
- * {@code DH_PARSER_JAVAC_DIR} environment variable names a directory; each JVM then writes one file there. A line is:
- * status, expression, then details, tab-separated. Statuses: SAME, DIFF (parser-only and javac-only bindings), ERROR
- * (javac rejects the source).
+ * TODO BEFORE MERGE: remove (DH-24517 items 46a, 46b). Compares, for every expression the parser accepts, the methods
+ * and constructors it recorded with those javac binds when it compiles the printed source, and those with what javac
+ * binds on the expression as written, where javac accepts it. Off unless the {@code DH_PARSER_JAVAC_DIR} environment
+ * variable names a directory; each JVM then writes one file there. A line is: status, expression, then details,
+ * tab-separated. Statuses for the printed source: SAME, DIFF (parser-only and javac-only bindings), ERROR (javac
+ * rejects it). For the text as written, when it differs from the printed source: WRITTEN-SAME, WRITTEN-DIFF, and
+ * WRITTEN-ERROR.
  * <p>
  * The source is compiled as {@code return <source>;} in a static method of a class with the parser's imports and one
  * static field per variable, so bindings can differ from a real formula class where the template declares variables
@@ -72,8 +75,14 @@ final class ParserJavacBindings {
         return DIR != null;
     }
 
+    /**
+     * @param expression the expression as the user wrote it
+     * @param written the expression after the text passes (backticks and single equals), which plain javac may accept
+     * @param source the printed source
+     */
     static void record(
             final String expression,
+            final String written,
             final String source,
             final Collection<Package> packageImports,
             final Collection<Class<?>> classImports,
@@ -85,11 +94,43 @@ final class ParserJavacBindings {
         final String unit = wrap(source, packageImports, classImports, staticImports, variables,
                 variableTypeArguments, variablesUsed);
         synchronized (ParserJavacBindings.class) {
-            if (!seen.add(unit)) {
+            if (!seen.add(unit + '\n' + written)) {
                 return;
             }
         }
-        write(compare(expression, unit, invocations));
+        final List<String> errors = new ArrayList<>();
+        final Set<String> printed = bind(unit, errors);
+        final StringBuilder out = new StringBuilder(compare(expression, printed, errors, invocations));
+        if (printed != null && !written.equals(source)) {
+            final List<String> writtenErrors = new ArrayList<>();
+            final Set<String> asWritten = bind(wrap(written, packageImports, classImports, staticImports, variables,
+                    variableTypeArguments, variablesUsed), writtenErrors);
+            out.append('\n').append(compareWritten(expression, asWritten, writtenErrors, printed));
+        }
+        write(out.toString());
+    }
+
+    // WRITTEN-SAME, WRITTEN-DIFF (a method javac binds on the text as written that it does not bind on the printed
+    // source: to another overload of the same name, or not at all), or WRITTEN-ERROR (javac rejects the text).
+    private static String compareWritten(final String expression, final Set<String> asWritten,
+            final List<String> errors, final Set<String> printed) {
+        if (asWritten == null) {
+            return "WRITTEN-ERROR\t" + escape(expression) + '\t' + escape(String.join(" | ", errors));
+        }
+        final List<String> changes = new ArrayList<>();
+        for (final String m : asWritten) {
+            if (printed.contains(m)) {
+                continue;
+            }
+            final String name = m.substring(0, m.indexOf('('));
+            final List<String> others = printed.stream()
+                    .filter(p -> p.startsWith(name + '(') && !asWritten.contains(p))
+                    .collect(Collectors.toList());
+            changes.add(m + " -> " + (others.isEmpty() ? "(not bound)" : String.join(" | ", others)));
+        }
+        return changes.isEmpty()
+                ? "WRITTEN-SAME\t" + escape(expression)
+                : "WRITTEN-DIFF\t" + escape(expression) + '\t' + escape(String.join(" ; ", changes));
     }
 
     // The compilation unit holding source, with a field for each variable it reads; a variable whose type or name it
@@ -145,8 +186,27 @@ final class ParserJavacBindings {
         return out.append('>').toString();
     }
 
-    private static String compare(final String expression, final String unit,
+    private static String compare(final String expression, final Set<String> javac, final List<String> errors,
             final FormulaMethodInvocations invocations) {
+        if (javac == null) {
+            return "ERROR\t" + escape(expression) + '\t' + escape(String.join(" | ", errors));
+        }
+        final Set<String> parser = new TreeSet<>();
+        invocations.getUsedMethods().forEach(m -> parser.add(signature(m)));
+        invocations.getUsedConstructors().forEach(c -> parser.add(signature(c)));
+        if (parser.equals(javac)) {
+            return "SAME\t" + escape(expression);
+        }
+        final Set<String> parserOnly = new TreeSet<>(parser);
+        parserOnly.removeAll(javac);
+        final Set<String> javacOnly = new TreeSet<>(javac);
+        javacOnly.removeAll(parser);
+        return "DIFF\t" + escape(expression) + "\tparser-only=" + escape(String.join(" ", parserOnly))
+                + "\tjavac-only=" + escape(String.join(" ", javacOnly));
+    }
+
+    // The methods and constructors javac binds in unit's formula, or null with errors filled when javac rejects it.
+    private static Set<String> bind(final String unit, final List<String> errors) {
         final DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         final Set<String> javac = new TreeSet<>();
         try {
@@ -200,27 +260,13 @@ final class ParserJavacBindings {
                 }
             }
         } catch (IOException | RuntimeException e) {
-            return "ERROR\t" + escape(expression) + '\t' + escape("javac threw " + e);
+            errors.add("javac threw " + e);
+            return null;
         }
-        final List<String> errors = diagnostics.getDiagnostics().stream()
+        diagnostics.getDiagnostics().stream()
                 .filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
-                .map(d -> d.getMessage(null))
-                .collect(Collectors.toList());
-        if (!errors.isEmpty()) {
-            return "ERROR\t" + escape(expression) + '\t' + escape(String.join(" | ", errors));
-        }
-        final Set<String> parser = new TreeSet<>();
-        invocations.getUsedMethods().forEach(m -> parser.add(signature(m)));
-        invocations.getUsedConstructors().forEach(c -> parser.add(signature(c)));
-        if (parser.equals(javac)) {
-            return "SAME\t" + escape(expression);
-        }
-        final Set<String> parserOnly = new TreeSet<>(parser);
-        parserOnly.removeAll(javac);
-        final Set<String> javacOnly = new TreeSet<>(javac);
-        javacOnly.removeAll(parser);
-        return "DIFF\t" + escape(expression) + "\tparser-only=" + escape(String.join(" ", parserOnly))
-                + "\tjavac-only=" + escape(String.join(" ", javacOnly));
+                .forEach(d -> errors.add(d.getMessage(null)));
+        return errors.isEmpty() ? javac : null;
     }
 
     private static String signature(final Executable e) {

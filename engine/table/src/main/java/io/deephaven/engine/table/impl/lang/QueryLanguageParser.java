@@ -297,7 +297,8 @@ public final class QueryLanguageParser {
                 manifestRecorded = true;
             }
             if (unboxArguments && ParserJavacBindings.enabled()) { // TODO BEFORE MERGE: remove with ParserJavacBindings
-                ParserJavacBindings.record(inputExpression, printedSource, this.packageImports, this.classImports,
+                ParserJavacBindings.record(inputExpression, expression, printedSource, this.packageImports,
+                        this.classImports,
                         this.staticImports, this.variables, this.variableTypeArguments, variablesUsed,
                         formulaMethodInvocations);
             }
