@@ -2329,6 +2329,34 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
+    // An array passed alone to a variable arity method is that method's array, as in Java, so of(T...) binds over
+    // of(T);
+    // any other single argument still binds the fixed arity overload.
+    @Test
+    public void testArrayArgumentBindsVariableArityAsItsArray() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"java.util.stream.Stream.of(new String[] { `a`, `b` })", "Stream.of(Object[])"},
+                {"java.util.stream.Stream.of(myIntegerObjArray)", "Stream.of(Object[])"},
+                {"java.util.List.of(myIntegerObjArray)", "List.of(Object[])"},
+                {"java.util.stream.Stream.of(myString)", "Stream.of(Object)"},
+                {"java.util.List.of(myString)", "List.of(Object)"}}) {
+            final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
+                    staticImports, variables, variableParameterizedTypes).getResult();
+            final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
+                    .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
+                            + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
+                                    .collect(Collectors.joining(","))
+                            + ")")
+                    .collect(Collectors.joining(", "));
+            if (!c[1].equals(methods)) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + methods + "  (printed "
+                        + r.getConvertedExpression() + ")");
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     // A null test or a Boolean-boxed conditional branch is parenthesized by what the operand becomes, not by how the
     // user wrote it: an index into a map becomes a get call, which needs none.
     @Test

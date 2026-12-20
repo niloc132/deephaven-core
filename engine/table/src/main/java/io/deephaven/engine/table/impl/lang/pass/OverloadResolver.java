@@ -526,23 +526,36 @@ public final class OverloadResolver {
      * @return {@code true} if {@code e2} is more specific than {@code e1}, {@code false} if {@code e1} is more specific
      *         than {@code e2}, and {@code null} if no determination could be made.
      */
+    // Whether variable arity executable takes argExprTypes with its last, an array, as the variable arity array itself.
+    private static boolean takesArrayAsItsArray(final Executable executable, final Class<?>[] argExprTypes) {
+        final Class<?>[] paramTypes = executable.getParameterTypes();
+        if (argExprTypes.length != paramTypes.length) {
+            return false;
+        }
+        final Class<?> last = argExprTypes[argExprTypes.length - 1];
+        return last.isArray() && canAssignType(paramTypes[paramTypes.length - 1], last);
+    }
+
     private static <EXECUTABLE_TYPE extends Executable> Boolean isMoreSpecificExecutable(
             final EXECUTABLE_TYPE e1, final EXECUTABLE_TYPE e2, Class<?>[] argExprTypes) {
 
         // var args (variable arity) methods always go after fixed arity methods when determining the proper overload
-        // https://docs.oracle.com/javase/specs/jls/se7/html/jls-15.html#jls-15.12.2
-        if (e1.isVarArgs() && !e2.isVarArgs()) {
+        // https://docs.oracle.com/javase/specs/jls/se7/html/jls-15.html#jls-15.12.2; one given an array as its array
+        // applies as fixed arity, as in Java
+        final boolean e1VariableArity = e1.isVarArgs() && !takesArrayAsItsArray(e1, argExprTypes);
+        final boolean e2VariableArity = e2.isVarArgs() && !takesArrayAsItsArray(e2, argExprTypes);
+        if (e1VariableArity && !e2VariableArity) {
             return true;
         }
-        if (e2.isVarArgs() && !e1.isVarArgs()) {
+        if (e2VariableArity && !e1VariableArity) {
             return false;
         }
 
         final Class<?>[] e1ParamTypes = e1.getParameterTypes();
         final Class<?>[] e2ParamTypes = e2.getParameterTypes();
 
-        // note that at this point, e1.isVarArgs() == e2.isVarArgs()
-        final boolean bothExecutablesAreVarargs = e1.isVarArgs();
+        // note that at this point, both are compared with fixed arity or both with variable arity
+        final boolean bothExecutablesAreVarargs = e1VariableArity;
         if (bothExecutablesAreVarargs) {
             e1ParamTypes[e1ParamTypes.length - 1] = e1ParamTypes[e1ParamTypes.length - 1].getComponentType();
             e2ParamTypes[e2ParamTypes.length - 1] = e2ParamTypes[e2ParamTypes.length - 1].getComponentType();
