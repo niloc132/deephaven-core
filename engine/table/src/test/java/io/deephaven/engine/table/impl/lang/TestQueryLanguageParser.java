@@ -2193,6 +2193,106 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
+    // Argument conversions (primitive widening, unboxing, vectors to arrays, Python arguments, varargs, receiver
+    // boxing,
+    // isNull's Object cast, conditional branches), with the methods recorded: today's output, which recording the
+    // conversions as data (DH-24517, N3.3) must keep.
+    @Test
+    public void testConversionOutputAndMethods() throws Exception {
+        final List<String> mismatches = new ArrayList<>();
+        variables.put("myScopeInt", int.class);
+        variables.put("myPyIntArrFn", PyCallableWrapper.class);
+        variables.put("myPyObjFn", PyCallableWrapper.class);
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myScopeInt", 5);
+            ExecutionContext.getContext().getQueryScope().putParam("myPyIntArrFn",
+                    new PyCallableWrapperDummyImpl(List.of(int[].class)));
+            ExecutionContext.getContext().getQueryScope().putParam("myPyObjFn",
+                    new PyCallableWrapperDummyImpl(List.of(Object.class)));
+            final String qlfu = "QueryLanguageFunctionUtils.";
+            final String toArray = "VectorConversions.nullSafeVectorToArray";
+            for (final String[] c : new String[][] {
+                    // primitive to a wider primitive parameter: the null-safe cast function
+                    {"Math.sqrt(myInt)", "Math.sqrt(doubleCast(myInt))",
+                            "Math.sqrt(double), " + qlfu + "doubleCast(int)"},
+                    {"Long.toHexString(myInt)", "Long.toHexString(longCast(myInt))",
+                            "Long.toHexString(long), " + qlfu + "longCast(int)"},
+                    {"Math.sqrt(myChar)", "Math.sqrt(doubleCast(myChar))",
+                            "Math.sqrt(double), " + qlfu + "doubleCast(char)"},
+                    // a box to a primitive parameter: unboxed, then widened
+                    {"Integer.toHexString(myIntObj)", "Integer.toHexString(myIntObj.intValue())",
+                            "Integer.toHexString(int), Integer.intValue()"},
+                    {"Long.toHexString(myIntObj)", "Long.toHexString(longCast(myIntObj.intValue()))",
+                            "Long.toHexString(long), Integer.intValue(), " + qlfu + "longCast(int)"},
+                    {"Math.sqrt(myIntObj)", "Math.sqrt(doubleCast(myIntObj.intValue()))",
+                            "Math.sqrt(double), Integer.intValue(), " + qlfu + "doubleCast(int)"},
+                    // a vector to an array parameter
+                    {"java.util.Arrays.toString(myIntVector)",
+                            "java.util.Arrays.toString(" + toArray + "(myIntVector))",
+                            "Arrays.toString(int[]), " + toArray + "(IntVector)"},
+                    {"java.util.Arrays.toString(myVector)", "java.util.Arrays.toString(" + toArray + "(myVector))",
+                            "Arrays.toString(Object[]), " + toArray + "(ObjectVector)"},
+                    // Python call arguments: vectors to arrays, an object array passed as one Object
+                    {"myPyIntArrFn(myIntVector)", "myPyIntArrFn.call(" + toArray + "(myIntVector))",
+                            toArray + "(IntVector)"},
+                    {"myPyObjFn(myObjectVector)", "myPyObjFn.call((java.lang.Object) " + toArray + "(myObjectVector))",
+                            toArray + "(ObjectVector)"},
+                    // varargs: primitive elements packed into an array, cast or unboxed to the component type
+                    {"java.util.stream.IntStream.of(myInt, 2)", "java.util.stream.IntStream.of(new int[] { myInt, 2 })",
+                            "IntStream.of(int[])"},
+                    {"java.util.stream.IntStream.of(myIntObj, myIntObj)",
+                            "java.util.stream.IntStream.of(new int[] { myIntObj.intValue(), myIntObj.intValue() })",
+                            "IntStream.of(int[]), Integer.intValue()"},
+                    {"java.util.stream.IntStream.of(myIntVector)",
+                            "java.util.stream.IntStream.of(" + toArray + "(myIntVector))",
+                            "IntStream.of(int[]), " + toArray + "(IntVector)"},
+                    {"java.util.stream.LongStream.of(myInt, myLong)",
+                            "java.util.stream.LongStream.of(new long[] { longCast(myInt), myLong })",
+                            "LongStream.of(long[]), " + qlfu + "longCast(int)"},
+                    {"java.util.stream.IntStream.of(myShort, myByte)",
+                            "java.util.stream.IntStream.of(new int[] { intCast(myShort), intCast(myByte) })",
+                            "IntStream.of(int[]), " + qlfu + "intCast(short), " + qlfu + "intCast(byte)"},
+                    {"String.format(myString, myInt, myDouble)", "String.format(myString, myInt, myDouble)",
+                            "String.format(String,Object[])"},
+                    {"java.util.Arrays.asList(myIntObj, 2)", "java.util.Arrays.asList(myIntObj, 2)",
+                            "Arrays.asList(Object[])"},
+                    // a primitive query-scope variable as receiver is its box
+                    {"myScopeInt.toString()", "((java.lang.Integer) myScopeInt).toString()", "Integer.toString()"},
+                    {"myScopeInt.compareTo(myIntObj)", "((java.lang.Integer) myScopeInt).compareTo(myIntObj)",
+                            "Integer.compareTo(Integer)"},
+                    // isNull of a numeric or Character box takes it as Object; Boolean and other objects as they are
+                    {"isNull(myIntObj)", "isNull((java.lang.Object) myIntObj)", "Basic.isNull(Object)"},
+                    {"isNull(myCharObj)", "isNull((java.lang.Object) myCharObj)", "Basic.isNull(Object)"},
+                    {"isNull(myBooleanObj)", "isNull(myBooleanObj)", "Basic.isNull(Object)"},
+                    // conditional branches: null beside a number is its null value, boolean beside Boolean is boxed
+                    {"myBoolean ? null : myInt", "myBoolean ? NULL_INT : myInt", ""},
+                    {"myBoolean ? myIntObj : null", "myBoolean ? myIntObj : NULL_INT", ""},
+                    {"myBoolean ? myBoolean : myBooleanObj", "myBoolean ? (Boolean) myBoolean : myBooleanObj", ""},
+                    {"myBoolean ? myBooleanObj : myBoolean", "myBoolean ? myBooleanObj : (Boolean) myBoolean", ""}}) {
+                try {
+                    final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
+                            staticImports, variables, variableParameterizedTypes,
+                            QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
+                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult();
+                    final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
+                            .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
+                                    + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
+                                            .collect(Collectors.joining(","))
+                                    + ")")
+                            .collect(Collectors.joining(", "));
+                    if (!c[1].equals(r.getConvertedExpression()) || !c[2].equals(methods)) {
+                        mismatches.add(c[0] + "\n    expected " + c[1] + "  [" + c[2] + "]\n    actual   "
+                                + r.getConvertedExpression() + "  [" + methods + "]");
+                    }
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
+                }
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     // A null test or a Boolean-boxed conditional branch is parenthesized by what the operand becomes, not by how the
     // user wrote it: an index into a map becomes a get call, which needs none.
     @Test

@@ -11,6 +11,7 @@ import com.github.javaparser.ast.visitor.VoidVisitor;
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter;
 import io.deephaven.engine.table.impl.lang.javac.JavaSourcePrinter;
 import io.deephaven.engine.table.impl.lang.javac.JavacShaping;
+import io.deephaven.engine.table.impl.lang.pass.ArgumentConversion;
 import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
@@ -264,6 +265,10 @@ public final class QueryLanguageParser {
 
             new PythonCallPass(this.queryScopeVariables).apply(expr);
             new OperatorLowering().apply(expr);
+            new ArgumentConversion(
+                    new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments, name -> {
+                    }), primitiveScopeVariables, unboxArguments)
+                    .apply((Expression) wrapperNode.getChildNodes().get(0));
 
             final JavacShaping javacShaping = new JavacShaping(this.variables, this.queryScopeVariables,
                     this.columnVariables, variablesUsed, formulaMethodInvocations, nameResolver,
