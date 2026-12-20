@@ -2293,6 +2293,42 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
+    // A box cast to a primitive is passed to the cast function as it is, so the null-safe Object overload runs, as
+    // javac
+    // binds it; recorded so, rather than as the overload the box would reach by unboxing.
+    @Test
+    public void testBoxedCastBindsObjectOverload() throws Exception {
+        final String qlfu = "QueryLanguageFunctionUtils.";
+        final List<String> mismatches = new ArrayList<>();
+        for (final String[] c : new String[][] {
+                {"(int) myIntObj", "intCast(myIntObj)", qlfu + "intCast(Object)"},
+                {"(long) myLongObj", "longCast(myLongObj)", qlfu + "longCast(Object)"},
+                {"(double) myDoubleObj", "doubleCast(myDoubleObj)", qlfu + "doubleCast(Object)"},
+                {"(float) myFloatObj", "floatCast(myFloatObj)", qlfu + "floatCast(Object)"},
+                {"(short) myShortObj", "shortCast(myShortObj)", qlfu + "shortCast(Object)"},
+                {"(byte) myByteObj", "byteCast(myByteObj)", qlfu + "byteCast(Object)"},
+                {"(char) myCharObj", "charCast(myCharObj)", qlfu + "charCast(Object)"},
+                // unboxed by its own cast function, then widened
+                {"(long) myIntObj", "longCast(intCast(myIntObj))",
+                        qlfu + "intCast(Object), " + qlfu + "longCast(int)"},
+                {"(double) myByteObj", "doubleCast(byteCast(myByteObj))",
+                        qlfu + "byteCast(Object), " + qlfu + "doubleCast(byte)"}}) {
+            final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
+                    staticImports, variables, variableParameterizedTypes).getResult();
+            final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
+                    .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
+                            + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
+                                    .collect(Collectors.joining(","))
+                            + ")")
+                    .collect(Collectors.joining(", "));
+            if (!c[1].equals(r.getConvertedExpression()) || !c[2].equals(methods)) {
+                mismatches.add(c[0] + "\n    expected " + c[1] + "  [" + c[2] + "]\n    actual   "
+                        + r.getConvertedExpression() + "  [" + methods + "]");
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
     // A null test or a Boolean-boxed conditional branch is parenthesized by what the operand becomes, not by how the
     // user wrote it: an index into a map becomes a get call, which needs none.
     @Test

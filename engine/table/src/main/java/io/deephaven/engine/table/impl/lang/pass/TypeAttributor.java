@@ -58,9 +58,13 @@ public final class TypeAttributor {
 
     /**
      * The method or constructor a call binds to, or the function an operator or cast becomes; for a cast that unboxes
-     * and widens, the outer cast function.
+     * and widens, the outer cast function. A box a cast function takes as it is binds the function's {@code Object}
+     * overload, as javac does with no unboxing, which treats a null box as the null value.
      */
     public static final DataKey<Executable> MEMBER = new DataKey<>() {};
+
+    /** On a cast that unboxes and widens: the inner cast function that unboxes, as {@link #MEMBER} binds a box. */
+    public static final DataKey<Executable> UNBOXING_MEMBER = new DataKey<>() {};
 
     /** On a method call argument the parser converts before the call: a vector passed as its array, or as Object. */
     public static final DataKey<Boolean> CONVERTED = new DataKey<>() {};
@@ -280,9 +284,15 @@ public final class TypeAttributor {
                     ? (toPrimitive ? simpleName + "PyCast" : "do" + simpleName + "PyCast")
                     : simpleName + "Cast";
             try {
-                Class<?> argType = exprType;
+                // a cast function takes a box as it is, which binds its Object overload
+                Class<?> argType = fromBoxedType ? Object.class : exprType;
                 if (isUnboxingAndWidening) {
-                    argType = castReturnType(null, unboxedExprType.getSimpleName() + "Cast", exprType);
+                    final Method unboxing = overloadResolver.resolveMethod(null,
+                            unboxedExprType.getSimpleName() + "Cast", new Class<?>[] {Object.class}, new Class<?>[1][]);
+                    if (owner != null) {
+                        owner.setData(UNBOXING_MEMBER, unboxing);
+                    }
+                    argType = unboxing.getReturnType();
                     Assert.equals(argType, "unboxingMethodCallReturnType", unboxedExprType, "unboxedExprType");
                 }
                 final Class<?> castType = castReturnType(owner, castMethodName, argType);

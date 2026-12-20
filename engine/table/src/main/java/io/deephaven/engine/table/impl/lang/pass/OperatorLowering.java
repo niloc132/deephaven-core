@@ -24,8 +24,8 @@ import io.deephaven.util.type.TypeUtils;
  * on two booleans, {@code !} and {@code -} on a boolean, reference and redundant casts, and array indexing.
  * <p>
  * Out: each call carries the replaced node's {@link TypeAttributor#TYPE TYPE} and {@link TypeAttributor#MEMBER MEMBER},
- * and {@link #LOWERED_FROM} pointing at it. A call created inside one (an unboxing {@code xValue()} or cast) is not
- * typed or bound.
+ * and {@link #LOWERED_FROM} pointing at it. A call created inside one is not typed; an unboxing {@code xValue()} is not
+ * bound either, and an unboxing cast function is bound to {@link TypeAttributor#UNBOXING_MEMBER}.
  */
 public final class OperatorLowering {
 
@@ -108,6 +108,7 @@ public final class OperatorLowering {
             // unbox, then widen: (long) myInteger is longCast(intCast(myInteger))
             final MethodCallExpr unboxing = new MethodCallExpr(unboxedExprType.getSimpleName() + "Cast", operand);
             unboxing.setData(NO_ARGUMENT_CONVERSION, true);
+            unboxing.setData(TypeAttributor.MEMBER, n.getData(TypeAttributor.UNBOXING_MEMBER));
             operand = unboxing;
         }
         final MethodCallExpr call = call(n, new MethodCallExpr(n.getData(TypeAttributor.MEMBER).getName(), operand));

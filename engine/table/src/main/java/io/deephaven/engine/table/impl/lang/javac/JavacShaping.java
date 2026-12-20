@@ -1102,16 +1102,21 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         final Class<?>[][] typeArguments = getTypeArguments(argExpressions);
 
         final String methodName = n.getNameAsString();
+        // a cast function given a box as it is binds as javac does, with no unboxing: its Object overload
+        final Class<?>[] bindingTypes = n.containsData(OperatorLowering.NO_ARGUMENT_CONVERSION)
+                ? Arrays.stream(expressionTypes).map(t -> TypeUtils.isBoxedType(t) ? Object.class : t)
+                        .toArray(Class<?>[]::new)
+                : expressionTypes;
         final Method method;
         if (n.containsData(TypeAttributor.MEMBER)) {
             // the user's call or a lowered one, bound by TypeAttributor; under verifyAstChanges also resolved by name,
             // for checkTypes to compare. A call the visit creates is resolved by name.
             method = (Method) n.getData(TypeAttributor.MEMBER);
             if (VERIFY_AST_CHANGES) {
-                recordMember(n, overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments));
+                recordMember(n, overloadResolver.resolveMethod(scopeType, methodName, bindingTypes, typeArguments));
             }
         } else {
-            method = overloadResolver.resolveMethod(scopeType, methodName, expressionTypes, typeArguments);
+            method = overloadResolver.resolveMethod(scopeType, methodName, bindingTypes, typeArguments);
             recordMember(n, method);
         }
 
