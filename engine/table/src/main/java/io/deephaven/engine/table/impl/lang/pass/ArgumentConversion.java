@@ -4,7 +4,6 @@
 package io.deephaven.engine.table.impl.lang.pass;
 
 import com.github.javaparser.ast.DataKey;
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;

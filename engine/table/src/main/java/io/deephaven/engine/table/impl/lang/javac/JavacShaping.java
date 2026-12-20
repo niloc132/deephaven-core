@@ -108,7 +108,6 @@ import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static io.deephaven.engine.table.impl.lang.QueryLanguageParser.*;
 
@@ -122,7 +121,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
     private static final boolean VERIFY_AST_CHANGES =
             Configuration.getInstance().getBooleanWithDefault("QueryLanguageParser.verifyAstChanges", false);
 
-    private final Map<String, Class<?>> variables;
     private final Map<String, Object> queryScopeVariables;
     private final Set<String> columnVariables;
     private final Set<String> variablesUsed;
@@ -130,11 +128,9 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
     private final NameResolver nameResolver;
     private final OverloadResolver overloadResolver;
     private final ClassLookup classLookup;
-    private final boolean unboxArguments;
     private final String pyCallableWrapperImplName;
 
     /**
-     * @param variables variable names and their declared types
      * @param queryScopeVariables the query-scope values, by name
      * @param columnVariables the names that are columns
      * @param variablesUsed receives the name of each variable the expression reads
@@ -142,15 +138,13 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
      * @param nameResolver binds the names this visit creates
      * @param overloadResolver resolves the calls this visit creates, and under verifyAstChanges the user's
      * @param classLookup finds the classes the types this visit creates name
-     * @param unboxArguments whether a boxed argument to a primitive parameter is unboxed
      * @param pyCallableWrapperImplName the class that wraps a Python method called on an object
      */
-    public JavacShaping(final Map<String, Class<?>> variables, final Map<String, Object> queryScopeVariables,
+    public JavacShaping(final Map<String, Object> queryScopeVariables,
             final Set<String> columnVariables, final Set<String> variablesUsed,
             final FormulaMethodInvocations formulaMethodInvocations, final NameResolver nameResolver,
-            final OverloadResolver overloadResolver, final ClassLookup classLookup, final boolean unboxArguments,
+            final OverloadResolver overloadResolver, final ClassLookup classLookup,
             final String pyCallableWrapperImplName) {
-        this.variables = variables;
         this.queryScopeVariables = queryScopeVariables;
         this.columnVariables = columnVariables;
         this.variablesUsed = variablesUsed;
@@ -158,7 +152,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         this.nameResolver = nameResolver;
         this.overloadResolver = overloadResolver;
         this.classLookup = classLookup;
-        this.unboxArguments = unboxArguments;
         this.pyCallableWrapperImplName = pyCallableWrapperImplName;
         this.typeRecorder = VERIFY_AST_CHANGES ? new TypeRecorder() : this;
     }
@@ -247,7 +240,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
      */
     public void checkTypes(final List<Node> userNodes) {
         final List<String> differences = new ArrayList<>(inconsistentlyTyped);
-        differences.addAll(conversionDifferences);
         for (final Node n : userNodes) {
             if (!n.containsData(VISITED_TYPE)) {
                 continue;
@@ -360,250 +352,125 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         return n.accept(typeRecorder, VisitArgs.TYPE_ONLY);
     }
 
-    /**
-     * Converts the provided argument {@code expressions} for the given {@code executable} so that the expressions whose
-     * types (expressionTypes) do not match the corresponding declared argument types ({@code argumentTypes}) may still
-     * be used as arguments.
-     * <p>
-     * Conversions include casts & unwrapping of Vectors to Java arrays.
-     *
-     * @param executable The executable (method) to be called
-     * @param argumentTypes The argument types of {@code executable}
-     * @param expressionTypes The types of the {@code expressions} to be passed as arguments
-     * @param typeArguments The actual type arguments corresponding to the expressions
-     * @param expressions The actual expressions
-     * @return An array of new expressions that maintain the 'meaning' of the input {@code expressions} but are
-     *         appropriate to pass to {@code executable}
-     */
-    private Expression[] convertParameters(final Node call, final Executable executable,
-            final Class<?>[] argumentTypes, final Class<?>[] expressionTypes,
-            final Class<?>[][] typeArguments, Expression[] expressions) {
-        // TODO BEFORE MERGE (DH-24517 N3.3): the decision as ArgumentConversion records it, for checkConversions;
-        // the call's text is built from its arguments, as placeholders stand among the call's own while it converts
-        final String callText = VERIFY_AST_CHANGES ? describe(call, expressions) : null;
-        final List<List<Member>> decided = new ArrayList<>();
-        for (int i = 0; i < expressions.length; i++) {
-            decided.add(new ArrayList<>());
-        }
-        Integer collectedFrom = null;
+    // Calls, receivers and conditionals whose recorded conversions are applied; a later visit sees them converted.
+    private final Set<Node> conversionsRendered = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Node> receiversRendered = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Node> branchesRendered = Collections.newSetFromMap(new IdentityHashMap<>());
 
-        // For Python callables, all Vector columns should be converted into arrays
-        if (PyCallableWrapper.class.isAssignableFrom(executable.getDeclaringClass())) {
-            for (int ei = 0; ei < expressionTypes.length; ei++) {
-                if (isTypedVector(expressionTypes[ei])) {
-                    decided.get(ei).add(vectorToArray(expressionTypes[ei], typeArguments[ei]));
-                    // replace node in its parent, otherwise setArguments() will clear the parent of 'expressions[ei]'
-                    expressions[ei].replace(new DummyExpr());
-
-                    expressions[ei] =
-                            new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")),
-                                    "nullSafeVectorToArray",
-                                    new NodeList<>(expressions[ei]));
-                    // To prevent JPY from unpacking a non-primitive array to make sure the result array is treated
-                    // as a single argument
-                    if (ObjectVector.class.isAssignableFrom(expressionTypes[ei])) {
-                        expressions[ei] = new CastExpr(
-                                StaticJavaParser.parseClassOrInterfaceType("java.lang.Object"),
-                                expressions[ei]);
-                        expressionTypes[ei] = Object.class;
-                    } else {
-                        expressionTypes[ei] = OverloadResolver.convertVector(expressionTypes[ei],
-                                typeArguments[ei] == null ? null : typeArguments[ei][0]);
-                    }
-                }
-            }
-        }
-
-
-
-        final int nArgs = argumentTypes.length; // Number of declared arguments
-        for (int ai = 0; ai < (executable.isVarArgs() ? nArgs - 1 : nArgs); ai++) {
-            if (argumentTypes[ai] != expressionTypes[ai] && argumentTypes[ai].isPrimitive()
-                    && expressionTypes[ai].isPrimitive()) {
-                decided.get(ai).add(castFunction(argumentTypes[ai], expressionTypes[ai]));
-                // replace node in its parent, otherwise setArguments() will clear the parent of 'expressions[ai]'
-                expressions[ai].replace(new DummyExpr());
-                expressions[ai] = new CastExpr(
-                        new PrimitiveType(PrimitiveType.Primitive
-                                .valueOf(argumentTypes[ai].getSimpleName().toUpperCase())),
-                        expressions[ai]);
-            } else if (unboxArguments && argumentTypes[ai].isPrimitive() && !expressionTypes[ai].isPrimitive()) {
-                // note: the setArguments() bug does not arise here in practice, since nodes representing boxed types
-                // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
-                expressions[ai].replace(new DummyExpr());
-                if (expressionTypes[ai] == NULL_CLASS) {
-                    decided.get(ai).add(ArgumentConversion.nullConstant(argumentTypes[ai]));
-                    expressions[ai] =
-                            new FieldAccessExpr(bindCreatedNames(new NameExpr("io.deephaven.util.QueryConstants")),
-                                    "NULL_" + argumentTypes[ai].getSimpleName().toUpperCase());
-                } else {
-                    decided.get(ai).addAll(unboxing(expressionTypes[ai], argumentTypes[ai]));
-                    expressions[ai] = unboxArgument(expressions[ai], expressionTypes[ai], argumentTypes[ai]);
-                }
-            } else if (argumentTypes[ai].isArray() && isTypedVector(expressionTypes[ai])) {
-                decided.get(ai).add(vectorToArray(expressionTypes[ai], typeArguments[ai]));
-                // note: the setArguments() bug does not arise here in practice, since nodes representing a Vector
-                // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
-                expressions[ai].replace(new DummyExpr());
-                expressions[ai] =
-                        new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
-                                new NodeList<>(expressions[ai]));
-                expressionTypes[ai] = OverloadResolver.convertVector(expressionTypes[ai],
-                        typeArguments[ai] == null ? null : typeArguments[ai][0]);
-            }
-        }
-
-        if (executable.isVarArgs()) {
-            Class<?> varArgType = argumentTypes[nArgs - 1].getComponentType();
-
-            boolean allExpressionTypesArePrimitive = true;
-
-            final int nArgExpressions = expressionTypes.length;
-            final int lastArgIndex = expressions.length - 1;
-            // If there's only one arg expression provided, and it's a Vector, and the varArgType
-            // *isn't* Vector, then convert the Vector to a Java array
-            if (nArgExpressions == nArgs
-                    && varArgType != expressionTypes[lastArgIndex]
-                    && isTypedVector(expressionTypes[lastArgIndex])) {
-                decided.get(lastArgIndex)
-                        .add(vectorToArray(expressionTypes[lastArgIndex], typeArguments[lastArgIndex]));
-                // note: the setArguments() bug does not arise here in practice, since nodes representing a Vector
-                // are not replaced by the parser, but it is better to insert the DummyExpr anyway as future-proofing.
-                expressions[lastArgIndex].replace(new DummyExpr());
-                expressions[lastArgIndex] =
-                        new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), "nullSafeVectorToArray",
-                                new NodeList<>(expressions[lastArgIndex]));
-                expressionTypes[lastArgIndex] = OverloadResolver.convertVector(expressionTypes[lastArgIndex],
-                        typeArguments[lastArgIndex] == null ? null : typeArguments[lastArgIndex][0]);
-                allExpressionTypesArePrimitive = false;
-            } else if (nArgExpressions == nArgs
-                    && dhqlIsAssignableFrom(argumentTypes[lastArgIndex], expressionTypes[lastArgIndex])) {
-                allExpressionTypesArePrimitive = false;
+    // A conditional branch with its recorded conversions: a null value's QueryConstants name, a box as a cast.
+    private Expression renderBranch(final Expression branch, final List<Member> chain) {
+        Expression out = branch;
+        for (final Member member : chain) {
+            if (member instanceof java.lang.reflect.Field) {
+                out = bindCreatedNames(new NameExpr(member.getName()));
             } else {
-                collectedFrom = nArgs - 1;
-                for (int ei = nArgs - 1; ei < nArgExpressions; ei++) {
-                    // iterate over the vararg argument expressions
-                    if (varArgType == expressionTypes[ei]) {
-                        continue;
-                    }
-
-                    if (varArgType.isPrimitive() && expressionTypes[ei].isPrimitive()) {
-                        decided.get(ei).add(castFunction(varArgType, expressionTypes[ei]));
-                        // cast primitives to the appropriate type
-                        // replace node in its parent, otherwise setArguments() will clear the parent of
-                        // 'expressions[ei]'
-                        expressions[ei].replace(new DummyExpr());
-                        expressions[ei] = new CastExpr(
-                                new PrimitiveType(PrimitiveType.Primitive
-                                        .valueOf(varArgType.getSimpleName().toUpperCase())),
-                                expressions[ei]);
-                    } else if (unboxArguments && varArgType.isPrimitive() && !expressionTypes[ei].isPrimitive()) {
-                        // replace node in its parent, otherwise setArguments() will clear the parent of
-                        // 'expressions[ei]'
-                        expressions[ei].replace(new DummyExpr());
-                        decided.get(ei).addAll(unboxing(expressionTypes[ei], varArgType));
-                        expressions[ei] = unboxArgument(expressions[ei], expressionTypes[ei], varArgType);
-                    } else if (!expressionTypes[ei].isPrimitive()) {
-                        allExpressionTypesArePrimitive = false;
-                    }
-                }
-            }
-
-            if ((TypeUtils.isBoxedType(varArgType) || varArgType.isPrimitive()) && allExpressionTypesArePrimitive) {
-                // method invocation is ambiguous when both boxed and primitive versions of the method exist
-                Expression[] temp = new Expression[nArgs];
-                Expression[] varArgExpressions = new Expression[nArgExpressions - nArgs + 1];
-                System.arraycopy(expressions, 0, temp, 0, temp.length - 1);
-                System.arraycopy(expressions, nArgs - 1, varArgExpressions, 0,
-                        varArgExpressions.length);
-
-                for (Expression expr : varArgExpressions) {
-                    // replace node in its parent, otherwise setArguments() will clear the parent of 'expr''
-                    expr.replace(new DummyExpr());
-                }
-
-                NodeList<ArrayCreationLevel> levels = new NodeList<>(new ArrayCreationLevel());
-                com.github.javaparser.ast.type.Type elementType;
-                if (varArgType.isPrimitive()) {
-                    // wrap the vararg argument expressions in a primitive array:
-                    elementType = new PrimitiveType(PrimitiveType.Primitive.valueOf(
-                            varArgType.getSimpleName().toUpperCase()));
-                } else {
-                    // wrap the vararg argument expressions in a boxed array:
-                    elementType = StaticJavaParser.parseClassOrInterfaceType(varArgType.getSimpleName());
-                }
-                temp[temp.length - 1] = new ArrayCreationExpr(
-                        elementType, levels, new ArrayInitializerExpr(new NodeList<>(varArgExpressions)));
-
-                expressions = temp;
+                final Expression uncast = out;
+                final CastExpr cast = new CastExpr(
+                        StaticJavaParser.parseClassOrInterfaceType(member.getDeclaringClass().getSimpleName()), uncast);
+                // fix parent in uncast (it is cleared when the cast replaces it in the conditional)
+                uncast.setParentNode(cast);
+                out = cast;
             }
         }
+        return out;
+    }
 
-        checkConversions(call, callText, decided, collectedFrom);
+    // The arguments of call converted for executable, as ArgumentConversion recorded them; once, since a later visit
+    // sees them converted. A call this visit created has no recorded conversions and needs none.
+    private Expression[] convertArguments(final Node call, final Executable executable,
+            final Class<?>[] expressionTypes, final Class<?>[][] typeArguments, final Expression[] expressions) {
+        if (!call.containsData(ArgumentConversion.CONVERSIONS) || !conversionsRendered.add(call)) {
+            return expressions;
+        }
+        return renderConversions(call, executable, expressionTypes, typeArguments, expressions);
+    }
+
+    /**
+     * Applies the conversions ArgumentConversion recorded for {@code call}'s arguments as Java source: a cast function
+     * as a primitive cast (whose visit prints the function's call), {@code xValue()} as a call on the argument, a
+     * vector conversion as a call of {@code VectorConversions}, a null value as its {@code QueryConstants} field. Two
+     * decisions are javac's alone: an object array passed to Python is cast to {@code Object} so javac does not spread
+     * it over the variable arity parameter, and primitive variable arity arguments are packed into an explicit array so
+     * javac does not choose between primitive and boxed overloads. A vector argument's type in {@code expressionTypes}
+     * becomes its array's (an object array passed to Python, {@code Object}), which the return type's inference reads.
+     */
+    private Expression[] renderConversions(final Node call, final Executable executable,
+            final Class<?>[] expressionTypes, final Class<?>[][] typeArguments, Expression[] expressions) {
+        final List<List<Member>> chains = call.getData(ArgumentConversion.CONVERSIONS);
+        final boolean python = PyCallableWrapper.class.isAssignableFrom(executable.getDeclaringClass());
+        final Class<?>[] writtenTypes = expressionTypes.clone();
+        for (int i = 0; i < expressions.length; i++) {
+            final List<Member> chain = chains.get(i);
+            if (chain.isEmpty()) {
+                continue;
+            }
+            // replace node in its parent, otherwise setArguments() will clear the parent of 'expressions[i]'
+            expressions[i].replace(new DummyExpr());
+            expressions[i] = render(expressions[i], chain);
+            if (chain.get(chain.size() - 1).getDeclaringClass() != io.deephaven.vector.VectorConversions.class) {
+                continue;
+            }
+            if (python && ObjectVector.class.isAssignableFrom(expressionTypes[i])) {
+                expressions[i] = new CastExpr(StaticJavaParser.parseClassOrInterfaceType("java.lang.Object"),
+                        expressions[i]);
+                expressionTypes[i] = Object.class;
+            } else {
+                expressionTypes[i] = OverloadResolver.convertVector(expressionTypes[i],
+                        typeArguments[i] == null ? null : typeArguments[i][0]);
+            }
+        }
+        if (call.containsData(ArgumentConversion.COLLECTED_FROM)) {
+            final int from = call.getData(ArgumentConversion.COLLECTED_FROM);
+            final Class<?>[] params = executable.getParameterTypes();
+            final Class<?> component = params[params.length - 1].getComponentType();
+            boolean allPrimitive = true;
+            for (int i = from; i < expressions.length; i++) {
+                if (component != writtenTypes[i] && chains.get(i).isEmpty() && !writtenTypes[i].isPrimitive()) {
+                    allPrimitive = false;
+                    break;
+                }
+            }
+            if ((TypeUtils.isBoxedType(component) || component.isPrimitive()) && allPrimitive) {
+                expressions = packVarArgs(expressions, from, component);
+            }
+        }
         return expressions;
     }
 
-    // TODO BEFORE MERGE (DH-24517 N3.3): the transitional comparison of this visit's conversions with
-    // ArgumentConversion's, under verifyAstChanges, on each call's first conversion (a later visit sees converted
-    // arguments). Goes with the decision code when JavacShaping renders the data.
-    private final List<String> conversionDifferences = new ArrayList<>();
-    private final Set<Node> conversionsChecked = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    private static String describe(final Node call, final Expression[] arguments) {
-        final String name = call instanceof MethodCallExpr
-                ? ((MethodCallExpr) call).getNameAsString()
-                : "new " + ((ObjectCreationExpr) call).getType();
-        return Arrays.stream(arguments).map(String::valueOf).collect(Collectors.joining(", ", name + "(", ")"));
+    private Expression render(final Expression argument, final List<Member> chain) {
+        Expression out = argument;
+        for (final Member member : chain) {
+            if (member instanceof java.lang.reflect.Field) {
+                out = new FieldAccessExpr(bindCreatedNames(new NameExpr("io.deephaven.util.QueryConstants")),
+                        member.getName());
+            } else if (member.getDeclaringClass() == io.deephaven.vector.VectorConversions.class) {
+                out = new MethodCallExpr(bindCreatedNames(new NameExpr("VectorConversions")), member.getName(),
+                        new NodeList<>(out));
+            } else if (!java.lang.reflect.Modifier.isStatic(member.getModifiers())) {
+                out = new MethodCallExpr(out, member.getName(), new NodeList<>());
+            } else {
+                out = new CastExpr(new PrimitiveType(PrimitiveType.Primitive
+                        .valueOf(((Method) member).getReturnType().getSimpleName().toUpperCase())), out);
+            }
+        }
+        return out;
     }
 
-    private void checkConversions(final Node call, final String callText, final List<List<Member>> decided,
-            final Integer collectedFrom) {
-        if (!VERIFY_AST_CHANGES || !call.containsData(ArgumentConversion.CONVERSIONS)
-                || !conversionsChecked.add(call)) {
-            return;
+    // Wraps the arguments from position from in an explicit array of component.
+    private static Expression[] packVarArgs(final Expression[] expressions, final int from, final Class<?> component) {
+        final Expression[] packed = new Expression[from + 1];
+        System.arraycopy(expressions, 0, packed, 0, from);
+        final Expression[] elements = Arrays.copyOfRange(expressions, from, expressions.length);
+        for (final Expression element : elements) {
+            // replace node in its parent, otherwise setArguments() will clear the parent of 'element'
+            element.replace(new DummyExpr());
         }
-        final List<List<Member>> recorded = call.getData(ArgumentConversion.CONVERSIONS);
-        final Integer recordedFrom = call.containsData(ArgumentConversion.COLLECTED_FROM)
-                ? call.getData(ArgumentConversion.COLLECTED_FROM)
-                : null;
-        if (!recorded.equals(decided) || !Objects.equals(recordedFrom, collectedFrom)) {
-            conversionDifferences.add(callText + ": recorded " + recorded + " collected from " + recordedFrom
-                    + ", visit " + decided + " collected from " + collectedFrom);
-        }
-    }
-
-    private final Set<Node> receiversChecked = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Set<Node> branchesChecked = Collections.newSetFromMap(new IdentityHashMap<>());
-
-    // decided is null for no conversion, as the key is then absent.
-    private void checkConversion(final Node n, final DataKey<?> key, final Object decided, final Set<Node> checked) {
-        if (!VERIFY_AST_CHANGES || !checked.add(n)) {
-            return;
-        }
-        final Object recorded = n.containsData(key) ? n.getData(key) : null;
-        if (!Objects.equals(recorded, decided)) {
-            conversionDifferences.add(n + ": recorded " + recorded + ", visit " + decided);
-        }
-    }
-
-    private Member castFunction(final Class<?> target, final Class<?> argType) {
-        return overloadResolver.resolveMethod(null, target.getSimpleName() + "Cast", new Class<?>[] {argType},
-                new Class<?>[1][]);
-    }
-
-    private Member vectorToArray(final Class<?> vectorType, final Class<?>[] typeArguments) {
-        return overloadResolver.resolveMethod(io.deephaven.vector.VectorConversions.class, "nullSafeVectorToArray",
-                new Class<?>[] {vectorType}, new Class<?>[][] {typeArguments});
-    }
-
-    // As unboxArgument: the box's xValue(), then the cast function when the parameter is wider.
-    private List<Member> unboxing(final Class<?> argType, final Class<?> paramType) {
-        final Class<?> unboxed = TypeUtils.getUnboxedType(argType);
-        if (unboxed == null) {
-            return List.of();
-        }
-        final Member unbox = ArgumentConversion.unboxing(argType, unboxed);
-        return unboxed == paramType ? List.of(unbox) : List.of(unbox, castFunction(paramType, unboxed));
+        final com.github.javaparser.ast.type.Type elementType = component.isPrimitive()
+                ? new PrimitiveType(PrimitiveType.Primitive.valueOf(component.getSimpleName().toUpperCase()))
+                : StaticJavaParser.parseClassOrInterfaceType(component.getSimpleName());
+        packed[from] = new ArrayCreationExpr(elementType, new NodeList<>(new ArrayCreationLevel()),
+                new ArrayInitializerExpr(new NodeList<>(elements)));
+        return packed;
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -920,22 +787,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
                 || operand.getData(OperatorLowering.LOWERED_FROM) instanceof BinaryExpr;
     }
 
-    /**
-     * Unboxes {@code arg}, of type {@code argType}, for a primitive parameter of type {@code paramType}: with its own
-     * {@code xValue()} method, then cast to the parameter type if that is wider, so that a Deephaven null value widens
-     * to the wider type's.
-     */
-    private static Expression unboxArgument(final Expression arg, final Class<?> argType, final Class<?> paramType) {
-        final Class<?> unboxedType = TypeUtils.getUnboxedType(argType);
-        final Expression unboxed = new MethodCallExpr(arg, unboxedType.getSimpleName() + "Value", new NodeList<>());
-        if (unboxedType == paramType) {
-            return unboxed;
-        }
-        return new CastExpr(
-                new PrimitiveType(PrimitiveType.Primitive.valueOf(paramType.getSimpleName().toUpperCase())),
-                unboxed);
-    }
-
     @Override
     public Class<?> visit(ClassOrInterfaceType n, VisitArgs args) {
         Class<?> ret;
@@ -977,53 +828,28 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
 
     @Override
     public Class<?> visit(ConditionalExpr n, VisitArgs args) {
-        Class<?> classA = typeByVisit(n.getThenExpr());
-        Class<?> classB = typeByVisit(n.getElseExpr());
-        final List<Member> thenDecided = new ArrayList<>();
-        final List<Member> elseDecided = new ArrayList<>();
+        // typed by visiting, which rewrites them before their conversions wrap them
+        typeByVisit(n.getThenExpr());
+        typeByVisit(n.getElseExpr());
 
-        if (classA == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classB) != null) {
-            thenDecided.add(ArgumentConversion.nullConstant(TypeUtils.getUnboxedType(classB)));
-            n.setThenExpr(
-                    bindCreatedNames(new NameExpr("NULL_" + io.deephaven.util.type.TypeUtils.getUnboxedType(classB)
-                            .getSimpleName().toUpperCase())));
-            classA = typeOnly(n.getThenExpr());
-        } else if (classB == NULL_CLASS && io.deephaven.util.type.TypeUtils.getUnboxedType(classA) != null) {
-            elseDecided.add(ArgumentConversion.nullConstant(TypeUtils.getUnboxedType(classA)));
-            n.setElseExpr(bindCreatedNames(
-                    new NameExpr("NULL_" + TypeUtils.getUnboxedType(classA).getSimpleName().toUpperCase())));
-            classB = typeOnly(n.getElseExpr());
+        // ArgumentConversion recorded a null branch beside a number as that type's null value, and a boolean branch
+        // beside a Boolean as boxed
+        if (n.containsData(ArgumentConversion.BRANCH_CONVERSIONS) && branchesRendered.add(n)) {
+            final List<List<Member>> chains = n.getData(ArgumentConversion.BRANCH_CONVERSIONS);
+            if (!chains.get(0).isEmpty()) {
+                n.setThenExpr(renderBranch(n.getThenExpr(), chains.get(0)));
+            }
+            if (!chains.get(1).isEmpty()) {
+                n.setElseExpr(renderBranch(n.getElseExpr(), chains.get(1)));
+            }
         }
-
-        if (classA == boolean.class && classB == Boolean.class) {
-            thenDecided.add(ArgumentConversion.boxing(boolean.class));
-            // a little hacky, but this handles the null case where it unboxes. very weird stuff
-            final Expression uncastExpr = n.getThenExpr();
-            final CastExpr castExpr = new CastExpr(StaticJavaParser.parseClassOrInterfaceType("Boolean"), uncastExpr);
-            n.setThenExpr(castExpr);
-            // fix parent in uncastExpr (it is cleared when it is replaced with the CastExpr)
-            uncastExpr.setParentNode(castExpr);
-        }
-
-        if (classA == Boolean.class && classB == boolean.class) {
-            elseDecided.add(ArgumentConversion.boxing(boolean.class));
-            // a little hacky, but this handles the null case where it unboxes. very weird stuff
-            final Expression uncastExpr = n.getElseExpr();
-            final CastExpr castExpr = new CastExpr(StaticJavaParser.parseClassOrInterfaceType("Boolean"), uncastExpr);
-            n.setElseExpr(castExpr);
-            // fix parent in uncastExpr (it is cleared when it is replaced with the CastExpr)
-            uncastExpr.setParentNode(castExpr);
-        }
-        checkConversion(n, ArgumentConversion.BRANCH_CONVERSIONS,
-                thenDecided.isEmpty() && elseDecided.isEmpty() ? null : List.of(thenDecided, elseDecided),
-                branchesChecked);
 
         if (args.isFullVisit()) {
             n.getCondition().accept(typeRecorder, args);
         }
 
-        classA = n.getThenExpr().accept(typeRecorder, args);
-        classB = n.getElseExpr().accept(typeRecorder, args);
+        final Class<?> classA = n.getThenExpr().accept(typeRecorder, args);
+        final Class<?> classB = n.getElseExpr().accept(typeRecorder, args);
 
         boolean isAssignableFromA = dhqlIsAssignableFrom(classA, classB);
         boolean isAssignableFromB = dhqlIsAssignableFrom(classB, classA);
@@ -1229,27 +1055,18 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
             }
         }
 
-        // A query-scope variable holding a box is read as its primitive; cast it back to its box to call a method on
-        // it. A cast records no method invocation, and its type name cannot be shadowed by a column.
-        if (n.getScope().isPresent()) {
-            final Expression receiver = n.getScope().get();
+        // A query-scope variable holding a box is read as its primitive; ArgumentConversion recorded the box its method
+        // needs. Printed as a cast to the box: a cast records no method invocation, and its type name cannot be
+        // shadowed by a column.
+        if (n.containsData(ArgumentConversion.RECEIVER_CONVERSION) && receiversRendered.add(n)) {
+            final Expression receiver = n.getScope().orElseThrow();
             Expression inner = receiver;
             while (inner.isEnclosedExpr()) {
                 inner = inner.asEnclosedExpr().getInner();
             }
-            List<Member> receiverDecided = null;
-            if (inner.isNameExpr()) {
-                final String name = inner.asNameExpr().getNameAsString();
-                final Class<?> type = variables.get(name);
-                if (type != null && type.isPrimitive() && queryScopeVariables.containsKey(name)
-                        && !columnVariables.contains(name)) {
-                    receiverDecided = List.of(ArgumentConversion.boxing(type));
-                    receiver.replace(new DummyExpr());
-                    n.setScope(new EnclosedExpr(
-                            new CastExpr(classType(TypeUtils.getBoxedType(type).getCanonicalName()), inner)));
-                }
-            }
-            checkConversion(n, ArgumentConversion.RECEIVER_CONVERSION, receiverDecided, receiversChecked);
+            final Class<?> box = n.getData(ArgumentConversion.RECEIVER_CONVERSION).get(0).getDeclaringClass();
+            receiver.replace(new DummyExpr());
+            n.setScope(new EnclosedExpr(new CastExpr(classType(box.getCanonicalName()), inner)));
         }
 
         if (n.getScope().filter(sc -> sc instanceof CastExpr).isPresent()) {
@@ -1304,13 +1121,12 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         // methodToOptimizerMap.get(method).apply(n, printer);
         // }
 
-        final Class<?>[] argumentTypes = method.getParameterTypes();
         final Expression[] convertedArgExpressions;
 
         // now do some parameter conversions...
         if (!n.containsData(OperatorLowering.NO_ARGUMENT_CONVERSION)) {
             convertedArgExpressions =
-                    convertParameters(n, method, argumentTypes, expressionTypes, typeArguments, argExpressions);
+                    convertArguments(n, method, expressionTypes, typeArguments, argExpressions);
         } else {
             convertedArgExpressions = argExpressions;
         }
@@ -1619,11 +1435,7 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         }
         formulaMethodInvocations.add(constructor);
 
-        final Class<?>[] argumentTypes = constructor.getParameterTypes();
-
-        // now do some parameter conversions...
-
-        expressions = convertParameters(n, constructor, argumentTypes, expressionTypes, typeArguments, expressions);
+        expressions = convertArguments(n, constructor, expressionTypes, typeArguments, expressions);
         n.setArguments(NodeList.nodeList(expressions));
 
         if (args.isFullVisit()) {

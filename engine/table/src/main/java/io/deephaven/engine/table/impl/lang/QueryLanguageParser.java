@@ -270,11 +270,11 @@ public final class QueryLanguageParser {
                     }), primitiveScopeVariables, unboxArguments)
                     .apply((Expression) wrapperNode.getChildNodes().get(0));
 
-            final JavacShaping javacShaping = new JavacShaping(this.variables, this.queryScopeVariables,
+            final JavacShaping javacShaping = new JavacShaping(this.queryScopeVariables,
                     this.columnVariables, variablesUsed, formulaMethodInvocations, nameResolver,
                     new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
                             variablesUsed::add),
-                    classLookup, unboxArguments, pyCallableWrapperImplName);
+                    classLookup, pyCallableWrapperImplName);
             // lowering may have replaced the root
             Class<?> type = javacShaping.apply(wrapperNode.getChildNodes().get(0));
 
