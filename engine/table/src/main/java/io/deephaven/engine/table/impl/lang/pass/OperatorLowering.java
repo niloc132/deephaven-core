@@ -27,12 +27,16 @@ import java.lang.reflect.Method;
  * <p>
  * Out: each call carries the replaced node's {@link TypeAttributor#TYPE TYPE} and {@link TypeAttributor#MEMBER MEMBER},
  * and {@link #LOWERED_FROM} pointing at it. A call created inside one is not typed, but is bound: an unboxing
- * {@code xValue()} to the box's method, and an unboxing cast function to {@link TypeAttributor#UNBOXING_MEMBER}.
+ * {@code xValue()} to the box's method, and an unboxing cast function to {@link TypeAttributor#UNBOXING_MEMBER}. Every
+ * call this pass creates carries {@link #INSERTED}.
  */
 public final class OperatorLowering {
 
     /** On a call this pass created: the operator, cast or indexing it replaced. */
     public static final DataKey<Node> LOWERED_FROM = new DataKey<>() {};
+
+    /** On every call this pass created: the language calls it, the formula does not name it. */
+    public static final DataKey<Boolean> INSERTED = new DataKey<>() {};
 
     /**
      * On a cast function call whose argument must not be converted for its parameter, so that {@code (int) myInteger}
@@ -98,6 +102,7 @@ public final class OperatorLowering {
             operand = new MethodCallExpr(operand, unboxed.getName() + "Value");
             operand.setData(TypeAttributor.MEMBER,
                     (Method) ArgumentConversion.unboxing(operandType, unboxed));
+            operand.setData(INSERTED, true);
         }
         replace(n, call(n, new MethodCallExpr(
                 n.getOperator() == UnaryExpr.Operator.MINUS ? "negate" : "not", operand)));
@@ -114,6 +119,7 @@ public final class OperatorLowering {
             final MethodCallExpr unboxing = new MethodCallExpr(unboxedExprType.getSimpleName() + "Cast", operand);
             unboxing.setData(NO_ARGUMENT_CONVERSION, true);
             unboxing.setData(TypeAttributor.MEMBER, n.getData(TypeAttributor.UNBOXING_MEMBER));
+            unboxing.setData(INSERTED, true);
             operand = unboxing;
         }
         final MethodCallExpr call = call(n, new MethodCallExpr(n.getData(TypeAttributor.MEMBER).getName(), operand));
@@ -128,6 +134,7 @@ public final class OperatorLowering {
         call.setData(TypeAttributor.TYPE, original.getData(TypeAttributor.TYPE));
         call.setData(TypeAttributor.MEMBER, original.getData(TypeAttributor.MEMBER));
         call.setData(LOWERED_FROM, original);
+        call.setData(INSERTED, true);
         return call;
     }
 

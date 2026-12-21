@@ -15,22 +15,21 @@ import io.deephaven.engine.util.PyCallableWrapper;
 import org.jpy.PyObject;
 
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Set;
 
 /**
- * Lists what a formula uses, for the engine and the gRPC expression validators: the methods and constructors it calls,
+ * Lists what a formula uses, for the engine and the gRPC expression validators: the methods and constructors it names,
  * whether it calls a query-scope function implicitly, and the variables it reads. Reads the bound tree after
- * {@link ArgumentConversion}, in source order: a call before the calls in its arguments. Reads only.
+ * {@link OperatorLowering}, in source order: a call before the calls in its arguments. Reads only.
  * <p>
- * Listed: each bound call and constructor, the members of its argument conversions, a Python call's declared-return
- * cast function, and for a Python method call {@code obj.m(x)} the {@code getAttribute} and wrapper constructor it
- * prints as; a Python attribute read is its {@code getAttribute}. A call through a query-scope function (a Python
- * callable, or a Groovy closure called by name) is flagged rather than listed, except that a Groovy closure's
- * {@code call} is listed too.
+ * Listed: each call and constructor the formula names. A call through a query-scope function lists the method that
+ * dispatches it ({@code PyCallableWrapper.call}, {@code Closure.call}), and is flagged as implicit when written without
+ * {@code call}: {@code f(x)}, or {@code obj.m(x)} on a Python object, which also reads {@code obj}'s attribute
+ * {@code m}. A Python attribute read lists its {@code getAttribute}, which can run Python code. Not listed: what the
+ * language calls in the formula's place, the functions of its operators, casts and indexing, and the conversions of
+ * arguments.
  */
 public final class MethodInvocationCollector {
 
@@ -54,20 +53,12 @@ public final class MethodInvocationCollector {
     }
 
     private final OverloadResolver overloadResolver;
-    private final ClassLookup classLookup;
-    private final String pyCallableWrapperImplName;
 
     /**
-     * @param overloadResolver resolves the members the javac source calls that no node binds: a Python call's cast
-     *        function, {@code getAttribute}, the wrapper constructor
-     * @param classLookup finds the Python method wrapper class
-     * @param pyCallableWrapperImplName the class that wraps a Python method called on an object
+     * @param overloadResolver resolves the {@code getAttribute} a Python attribute read or method call makes
      */
-    public MethodInvocationCollector(final OverloadResolver overloadResolver, final ClassLookup classLookup,
-            final String pyCallableWrapperImplName) {
+    public MethodInvocationCollector(final OverloadResolver overloadResolver) {
         this.overloadResolver = overloadResolver;
-        this.classLookup = classLookup;
-        this.pyCallableWrapperImplName = pyCallableWrapperImplName;
     }
 
     /** What the expression {@code root} uses. */
@@ -80,7 +71,6 @@ public final class MethodInvocationCollector {
                 if (n.containsData(TypeAttributor.MEMBER)) {
                     used.constructors.add((Constructor<?>) n.getData(TypeAttributor.MEMBER));
                 }
-                conversions(n, used);
             } else if (n instanceof FieldAccessExpr) {
                 attributeRead((FieldAccessExpr) n, used);
             } else if (n instanceof NameExpr && n.containsData(NameResolver.BINDING)
@@ -92,62 +82,24 @@ public final class MethodInvocationCollector {
     }
 
     private void call(final MethodCallExpr n, final Used used) {
-        if (!n.containsData(TypeAttributor.MEMBER)) {
+        if (!n.containsData(TypeAttributor.MEMBER) || n.containsData(OperatorLowering.INSERTED)) {
             return;
         }
         final Method method = (Method) n.getData(TypeAttributor.MEMBER);
         final String name = n.getNameAsString();
-        if (!OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())) {
-            used.methods.add(method);
-        } else {
+        if (n.getScope().isPresent() && PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass())
+                && !name.equals("call")) {
+            // obj.m(x) reads obj's attribute m and calls it
+            used.methods.add(getAttribute(n.getScope().get().getData(TypeAttributor.TYPE)));
+        }
+        used.methods.add(method);
+        if (OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())
+                && !(n.getScope().isPresent() && name.equals("call"))) {
             // TODO: DH-20402: figure out how to handle this better
             used.implicitCalls = true;
             if (n.getScope().isEmpty()) {
                 // f(x) is f.call(x): the function is a variable
                 used.variables.add(name);
-                if (method.getDeclaringClass() == groovy.lang.Closure.class) {
-                    used.methods.add(method);
-                }
-                pythonReturnCast(n, method, used);
-            } else if (PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass()) && !name.equals("call")) {
-                // obj.m(x) is (new <wrapper>(obj.getAttribute("m"))).call(x)
-                final Class<?> scopeType = n.getScope().get().getData(TypeAttributor.TYPE);
-                final Method getAttribute = overloadResolver.resolveMethod(scopeType,
-                        QueryLanguageParser.GET_ATTRIBUTE_METHOD_NAME, new Class<?>[] {String.class},
-                        new Class<?>[1][]);
-                used.methods.add(getAttribute);
-                used.constructors.add(overloadResolver.resolveConstructor(
-                        classLookup.findClass(pyCallableWrapperImplName),
-                        new Class<?>[] {getAttribute.getReturnType()}, new Class<?>[1][]));
-            }
-        }
-        conversions(n, used);
-    }
-
-    // A Python function's call cast to a primitive it declares returning, other than boolean, prints as that type's
-    // cast function given the call's Object.
-    private void pythonReturnCast(final MethodCallExpr n, final Method method, final Used used) {
-        if (!PyCallableWrapper.class.isAssignableFrom(method.getDeclaringClass())
-                || !n.containsData(TypeAttributor.TYPE)) {
-            return;
-        }
-        final Class<?> type = n.getData(TypeAttributor.TYPE);
-        if (type.isPrimitive() && type != boolean.class) {
-            used.methods.add(overloadResolver.resolveMethod(null, type.getSimpleName() + "Cast",
-                    new Class<?>[] {Object.class}, new Class<?>[1][]));
-        }
-    }
-
-    // The methods ArgumentConversion recorded to convert a call's arguments.
-    private static void conversions(final Node call, final Used used) {
-        if (!call.containsData(ArgumentConversion.CONVERSIONS)) {
-            return;
-        }
-        for (final List<Member> chain : call.getData(ArgumentConversion.CONVERSIONS)) {
-            for (final Member member : chain) {
-                if (member instanceof Method) {
-                    used.methods.add((Method) member);
-                }
             }
         }
     }
@@ -156,9 +108,12 @@ public final class MethodInvocationCollector {
     private void attributeRead(final FieldAccessExpr n, final Used used) {
         if (n.containsData(TypeAttributor.TYPE) && n.getData(TypeAttributor.TYPE) == PyObject.class
                 && n.getScope().containsData(TypeAttributor.TYPE)) {
-            used.methods.add(overloadResolver.resolveMethod(n.getScope().getData(TypeAttributor.TYPE),
-                    QueryLanguageParser.GET_ATTRIBUTE_METHOD_NAME, new Class<?>[] {String.class},
-                    new Class<?>[1][]));
+            used.methods.add(getAttribute(n.getScope().getData(TypeAttributor.TYPE)));
         }
+    }
+
+    private Method getAttribute(final Class<?> scopeType) {
+        return overloadResolver.resolveMethod(scopeType, QueryLanguageParser.GET_ATTRIBUTE_METHOD_NAME,
+                new Class<?>[] {String.class}, new Class<?>[1][]);
     }
 }

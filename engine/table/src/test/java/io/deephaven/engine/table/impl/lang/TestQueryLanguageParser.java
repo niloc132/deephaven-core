@@ -34,6 +34,7 @@ import java.awt.*;
 import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.List;
 import java.util.*;
 
@@ -2064,14 +2065,14 @@ public class TestQueryLanguageParser {
         throw new AssertionError("parsed: " + expression);
     }
 
-    // Each method a formula calls is recorded once, however often it is called, in source order: a call or operator
-    // before the calls in its arguments or operands.
+    // Each method a formula calls is recorded once, however often it is called, in source order: a call before the
+    // calls in its arguments. The function an operator becomes is not a call the formula makes.
     @Test
     public void testUsedMethodsInBindingOrder() throws Exception {
         final List<String> mismatches = new ArrayList<>();
         for (final String[] c : new String[][] {
                 {"plus(myInt, 1) + plus(myInt, 2)", "QueryLanguageFunctionUtils.plus"},
-                {"myString.length() + myString.length()", "QueryLanguageFunctionUtils.plus, String.length"},
+                {"myString.length() + myString.length()", "String.length"},
                 {"Math.abs(myString.length())", "Math.abs, String.length"}}) {
             final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
                     variables, variableParameterizedTypes).getResult().formulaMethodInvocations().getUsedMethods()
@@ -2100,9 +2101,60 @@ public class TestQueryLanguageParser {
         assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
-    // Operators, casts and indexing over operands of each kind, with the methods recorded in source order: today's
-    // output, which lowering them before the visit (DH-24517) must keep. Functions of QueryLanguageFunctionUtils
-    // unqualified.
+    // A call through a query-scope function records the method that dispatches it, Python or Groovy, written with
+    // call or without; only a call without it is flagged as implicit. A Python method called on an object records its
+    // attribute read and the dispatch, not the wrapper the javac source creates.
+    @Test
+    public void testDispatchedCallsRecorded() throws Exception {
+        variables.put("myPyFn", PyCallableWrapper.class);
+        final List<String> mismatches = new ArrayList<>();
+        try (SafeCloseable ignored = TestExecutionContext.createForUnitTests().open()) {
+            ExecutionContext.getContext().getUpdateGraph().<ControlledUpdateGraph>cast().enableUnitTestMode();
+            ExecutionContext.getContext().getQueryScope().putParam("myPyFn",
+                    new PyCallableWrapperDummyImpl(List.of(int.class)));
+            for (final String[] c : new String[][] {
+                    {"myPyFn(1)", "PyCallableWrapper.call(Object[])", "implicit"},
+                    {"myPyFn.call(1)", "PyCallableWrapper.call(Object[])", "explicit"},
+                    {"myClosure()", "Closure.call()", "implicit"},
+                    {"myClosure.call()", "Closure.call()", "explicit"},
+                    {"myPyObject.myPyMethod(1)", "PyObject.getAttribute(String), PyCallableWrapper.call(Object[])",
+                            "implicit"},
+                    {"myPyObject.myField", "PyObject.getAttribute(String)", "explicit"},
+                    {"new java.math.BigInteger(myString)", "new BigInteger(String)", "explicit"}}) {
+                try {
+                    final FormulaMethodInvocations invocations = new QueryLanguageParser(c[0], packageImports,
+                            classImports, staticImports, variables, variableParameterizedTypes,
+                            QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
+                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            .formulaMethodInvocations();
+                    final String members = Stream.concat(
+                            invocations.getUsedMethods().stream()
+                                    .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
+                                            + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
+                                                    .collect(Collectors.joining(","))
+                                            + ")"),
+                            invocations.getUsedConstructors().stream()
+                                    .map(k -> "new " + k.getDeclaringClass().getSimpleName() + "("
+                                            + Arrays.stream(k.getParameterTypes()).map(Class::getSimpleName)
+                                                    .collect(Collectors.joining(","))
+                                            + ")"))
+                            .collect(Collectors.joining(", "));
+                    final String flag = invocations.hasImplicitCalls() ? "implicit" : "explicit";
+                    if (!c[1].equals(members) || !c[2].equals(flag)) {
+                        mismatches.add(c[0] + "\n    expected " + c[1] + "  [" + c[2] + "]\n    actual   " + members
+                                + "  [" + flag + "]");
+                    }
+                } catch (QueryLanguageParser.QueryLanguageParseException e) {
+                    mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
+                }
+            }
+        }
+        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
+    }
+
+    // Operators, casts and indexing over operands of each kind: today's output, which lowering them before the visit
+    // (DH-24517) must keep, and the methods recorded, which are only those the formula names, never the functions the
+    // language puts in their place. Functions of QueryLanguageFunctionUtils unqualified.
     @Test
     public void testOperatorOutputAndMethodOrder() throws Exception {
         final Map<String, Class<?>> declared = Map.of("myPyBoolObj", Boolean.class, "myPyInt", int.class);
@@ -2122,55 +2174,57 @@ public class TestQueryLanguageParser {
             for (final String[] c : new String[][] {
                     // a binary operand under the Boolean wrap
                     {"myBoolean ? myInt == 1 : myBooleanObj", "myBoolean ? (Boolean) (eq(myInt, 1)) : myBooleanObj",
-                            "eq"},
+                            ""},
                     {"myBoolean ? myInt != 1 : myBooleanObj", "myBoolean ? (Boolean) (!eq(myInt, 1)) : myBooleanObj",
-                            "eq"},
+                            ""},
                     {"myBoolean ? myIntObj == null : myBooleanObj",
-                            "myBoolean ? (Boolean) (isNull((java.lang.Object) myIntObj)) : myBooleanObj",
-                            "Basic.isNull"},
+                            "myBoolean ? (Boolean) (isNull((java.lang.Object) myIntObj)) : myBooleanObj", ""},
                     {"myBoolean ? myInt < 2 : myBooleanObj", "myBoolean ? (Boolean) (less(myInt, 2)) : myBooleanObj",
-                            "less"},
+                            ""},
                     {"myBoolean ? -myInt > 0 : myBooleanObj",
-                            "myBoolean ? (Boolean) (greater(negate(myInt), 0)) : myBooleanObj", "greater, negate"},
+                            "myBoolean ? (Boolean) (greater(negate(myInt), 0)) : myBooleanObj", ""},
                     {"myBoolean ? myBooleanObj : myInt == 1", "myBoolean ? myBooleanObj : (Boolean) (eq(myInt, 1))",
-                            "eq"},
+                            ""},
                     {"myBoolean ? myPyBoolObj(1) == true : myBooleanObj",
                             "myBoolean ? (Boolean) (eq((java.lang.Boolean) myPyBoolObj.call(1), true)) : myBooleanObj",
-                            "eq"},
-                    {"(Object) (myInt + 1)", "(Object) (plus(myInt, 1))", "plus"},
+                            "PyCallableWrapper.call"},
+                    {"(Object) (myInt + 1)", "(Object) (plus(myInt, 1))", ""},
                     // unary operators, casts and indexing, including the calls the parser adds inside them
-                    {"-myIntObj", "negate(myIntObj.intValue())", "negate, Integer.intValue"},
-                    {"(long) myIntObj", "longCast(intCast(myIntObj))", "longCast, intCast"},
-                    {"-myString.length()", "negate(myString.length())", "negate, String.length"},
-                    {"(long) myString.length()", "longCast(myString.length())", "longCast, String.length"},
-                    {"-(myInt + 1)", "negate((plus(myInt, 1)))", "negate, plus"},
-                    {"(int) -myDouble", "intCast(negate(myDouble))", "intCast, negate"},
-                    {"!(myInt > 1)", "!(greater(myInt, 1))", "greater"},
-                    {"(long) myIntVector[0]", "longCast(myIntVector.get(longCast(0)))", "longCast, IntVector.get"},
-                    {"-myIntVector[0]", "negate(myIntVector.get(longCast(0)))", "negate, IntVector.get, longCast"},
-                    // binary operators: the operator first, argument conversions after its operands' calls
+                    {"-myIntObj", "negate(myIntObj.intValue())", ""},
+                    {"(long) myIntObj", "longCast(intCast(myIntObj))", ""},
+                    {"-myString.length()", "negate(myString.length())", "String.length"},
+                    {"(long) myString.length()", "longCast(myString.length())", "String.length"},
+                    {"-(myInt + 1)", "negate((plus(myInt, 1)))", ""},
+                    {"(int) -myDouble", "intCast(negate(myDouble))", ""},
+                    {"!(myInt > 1)", "!(greater(myInt, 1))", ""},
+                    {"(long) myIntVector[0]", "longCast(myIntVector.get(longCast(0)))", ""},
+                    {"-myIntVector[0]", "negate(myIntVector.get(longCast(0)))", ""},
+                    // binary operators, and a function named like the one an operator becomes
                     {"myString.length() + myString.length()", "plus(myString.length(), myString.length())",
-                            "plus, String.length"},
-                    {"myIntVector + 1", "plusArray(VectorConversions.nullSafeVectorToArray(myIntVector), 1)",
-                            "plusArray, VectorConversions.nullSafeVectorToArray"},
+                            "String.length"},
+                    {"myIntVector + 1", "plusArray(VectorConversions.nullSafeVectorToArray(myIntVector), 1)", ""},
                     {"myIntVector[0] + myIntVector[1]",
-                            "plus(myIntVector.get(longCast(0)), myIntVector.get(longCast(1)))",
-                            "plus, IntVector.get, longCast"},
-                    {"myIntObj + myIntObj", "plus(myIntObj.intValue(), myIntObj.intValue())", "plus, Integer.intValue"},
-                    {"myIntObj != null", "!isNull((java.lang.Object) myIntObj)", "Basic.isNull"},
-                    {"myIntVector[0] == null", "isNull(myIntVector.get(longCast(0)))",
-                            "Basic.isNull, IntVector.get, longCast"},
-                    // Python calls as operands
+                            "plus(myIntVector.get(longCast(0)), myIntVector.get(longCast(1)))", ""},
+                    {"myIntObj + myIntObj", "plus(myIntObj.intValue(), myIntObj.intValue())", ""},
+                    {"myIntObj != null", "!isNull((java.lang.Object) myIntObj)", ""},
+                    {"myIntVector[0] == null", "isNull(myIntVector.get(longCast(0)))", ""},
+                    {"plus(myInt, 1) + 1", "plus(plus(myInt, 1), 1)", "plus"},
+                    {"longCast(myInt) + (long) myInt", "plus(longCast(myInt), longCast(myInt))", "longCast"},
+                    // Python calls as operands: the call itself is recorded, the cast of its result is not
                     {"myPyBoolObj(1) == myBooleanObj", "eq((java.lang.Boolean) myPyBoolObj.call(1), myBooleanObj)",
-                            "eq"},
-                    {"myPyBoolObj(1) == true", "eq((java.lang.Boolean) myPyBoolObj.call(1), true)", "eq"},
-                    {"myPyBoolObj(1) && myBoolean", "(java.lang.Boolean) myPyBoolObj.call(1) && myBoolean", ""},
-                    {"!myPyBoolObj(1)", "not((java.lang.Boolean) myPyBoolObj.call(1))", "not"},
-                    {"myPyBoolObj(1) == null", "isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
-                    {"myPyBoolObj(1) != null", "!isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
-                    {"myPyInt(1) + 1", "plus(intCast(myPyInt.call(1)), 1)", "plus, intCast"},
-                    {"-myPyInt(1)", "negate(intCast(myPyInt.call(1)))", "negate, intCast"},
-                    {"(long) myPyInt(1)", "longCast(intCast(myPyInt.call(1)))", "longCast, intCast"}}) {
+                            "PyCallableWrapper.call"},
+                    {"myPyBoolObj(1) == true", "eq((java.lang.Boolean) myPyBoolObj.call(1), true)",
+                            "PyCallableWrapper.call"},
+                    {"myPyBoolObj(1) && myBoolean", "(java.lang.Boolean) myPyBoolObj.call(1) && myBoolean",
+                            "PyCallableWrapper.call"},
+                    {"!myPyBoolObj(1)", "not((java.lang.Boolean) myPyBoolObj.call(1))", "PyCallableWrapper.call"},
+                    {"myPyBoolObj(1) == null", "isNull((java.lang.Boolean) myPyBoolObj.call(1))",
+                            "PyCallableWrapper.call"},
+                    {"myPyBoolObj(1) != null", "!isNull((java.lang.Boolean) myPyBoolObj.call(1))",
+                            "PyCallableWrapper.call"},
+                    {"myPyInt(1) + 1", "plus(intCast(myPyInt.call(1)), 1)", "PyCallableWrapper.call"},
+                    {"-myPyInt(1)", "negate(intCast(myPyInt.call(1)))", "PyCallableWrapper.call"},
+                    {"(long) myPyInt(1)", "longCast(intCast(myPyInt.call(1)))", "PyCallableWrapper.call"}}) {
                 try {
                     // no idempotence check, as in production (FormulaAnalyzer)
                     final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
@@ -2195,9 +2249,8 @@ public class TestQueryLanguageParser {
     }
 
     // Argument conversions (primitive widening, unboxing, vectors to arrays, Python arguments, varargs, receiver
-    // boxing,
-    // isNull's Object cast, conditional branches), with the methods recorded: today's output, which recording the
-    // conversions as data (DH-24517, N3.3) must keep.
+    // boxing, isNull's Object cast, conditional branches): today's output, which recording the conversions as data
+    // (DH-24517, N3.3) must keep, and the methods recorded, which are the calls but none of their conversions.
     @Test
     public void testConversionOutputAndMethods() throws Exception {
         final List<String> mismatches = new ArrayList<>();
@@ -2211,49 +2264,42 @@ public class TestQueryLanguageParser {
                     new PyCallableWrapperDummyImpl(List.of(int[].class)));
             ExecutionContext.getContext().getQueryScope().putParam("myPyObjFn",
                     new PyCallableWrapperDummyImpl(List.of(Object.class)));
-            final String qlfu = "QueryLanguageFunctionUtils.";
             final String toArray = "VectorConversions.nullSafeVectorToArray";
             for (final String[] c : new String[][] {
                     // primitive to a wider primitive parameter: the null-safe cast function
-                    {"Math.sqrt(myInt)", "Math.sqrt(doubleCast(myInt))",
-                            "Math.sqrt(double), " + qlfu + "doubleCast(int)"},
-                    {"Long.toHexString(myInt)", "Long.toHexString(longCast(myInt))",
-                            "Long.toHexString(long), " + qlfu + "longCast(int)"},
-                    {"Math.sqrt(myChar)", "Math.sqrt(doubleCast(myChar))",
-                            "Math.sqrt(double), " + qlfu + "doubleCast(char)"},
+                    {"Math.sqrt(myInt)", "Math.sqrt(doubleCast(myInt))", "Math.sqrt(double)"},
+                    {"Long.toHexString(myInt)", "Long.toHexString(longCast(myInt))", "Long.toHexString(long)"},
+                    {"Math.sqrt(myChar)", "Math.sqrt(doubleCast(myChar))", "Math.sqrt(double)"},
                     // a box to a primitive parameter: unboxed, then widened
                     {"Integer.toHexString(myIntObj)", "Integer.toHexString(myIntObj.intValue())",
-                            "Integer.toHexString(int), Integer.intValue()"},
+                            "Integer.toHexString(int)"},
                     {"Long.toHexString(myIntObj)", "Long.toHexString(longCast(myIntObj.intValue()))",
-                            "Long.toHexString(long), Integer.intValue(), " + qlfu + "longCast(int)"},
-                    {"Math.sqrt(myIntObj)", "Math.sqrt(doubleCast(myIntObj.intValue()))",
-                            "Math.sqrt(double), Integer.intValue(), " + qlfu + "doubleCast(int)"},
+                            "Long.toHexString(long)"},
+                    {"Math.sqrt(myIntObj)", "Math.sqrt(doubleCast(myIntObj.intValue()))", "Math.sqrt(double)"},
                     // a vector to an array parameter
                     {"java.util.Arrays.toString(myIntVector)",
-                            "java.util.Arrays.toString(" + toArray + "(myIntVector))",
-                            "Arrays.toString(int[]), " + toArray + "(IntVector)"},
+                            "java.util.Arrays.toString(" + toArray + "(myIntVector))", "Arrays.toString(int[])"},
                     {"java.util.Arrays.toString(myVector)", "java.util.Arrays.toString(" + toArray + "(myVector))",
-                            "Arrays.toString(Object[]), " + toArray + "(ObjectVector)"},
+                            "Arrays.toString(Object[])"},
                     // Python call arguments: vectors to arrays, an object array passed as one Object
                     {"myPyIntArrFn(myIntVector)", "myPyIntArrFn.call(" + toArray + "(myIntVector))",
-                            toArray + "(IntVector)"},
+                            "PyCallableWrapper.call(Object[])"},
                     {"myPyObjFn(myObjectVector)", "myPyObjFn.call((java.lang.Object) " + toArray + "(myObjectVector))",
-                            toArray + "(ObjectVector)"},
+                            "PyCallableWrapper.call(Object[])"},
                     // varargs: primitive elements packed into an array, cast or unboxed to the component type
                     {"java.util.stream.IntStream.of(myInt, 2)", "java.util.stream.IntStream.of(new int[] { myInt, 2 })",
                             "IntStream.of(int[])"},
                     {"java.util.stream.IntStream.of(myIntObj, myIntObj)",
                             "java.util.stream.IntStream.of(new int[] { myIntObj.intValue(), myIntObj.intValue() })",
-                            "IntStream.of(int[]), Integer.intValue()"},
+                            "IntStream.of(int[])"},
                     {"java.util.stream.IntStream.of(myIntVector)",
-                            "java.util.stream.IntStream.of(" + toArray + "(myIntVector))",
-                            "IntStream.of(int[]), " + toArray + "(IntVector)"},
+                            "java.util.stream.IntStream.of(" + toArray + "(myIntVector))", "IntStream.of(int[])"},
                     {"java.util.stream.LongStream.of(myInt, myLong)",
                             "java.util.stream.LongStream.of(new long[] { longCast(myInt), myLong })",
-                            "LongStream.of(long[]), " + qlfu + "longCast(int)"},
+                            "LongStream.of(long[])"},
                     {"java.util.stream.IntStream.of(myShort, myByte)",
                             "java.util.stream.IntStream.of(new int[] { intCast(myShort), intCast(myByte) })",
-                            "IntStream.of(int[]), " + qlfu + "intCast(short), " + qlfu + "intCast(byte)"},
+                            "IntStream.of(int[])"},
                     {"String.format(myString, myInt, myDouble)", "String.format(myString, myInt, myDouble)",
                             "String.format(String,Object[])"},
                     {"java.util.Arrays.asList(myIntObj, 2)", "java.util.Arrays.asList(myIntObj, 2)",
@@ -2289,41 +2335,6 @@ public class TestQueryLanguageParser {
                 } catch (QueryLanguageParser.QueryLanguageParseException e) {
                     mismatches.add(c[0] + "\n    expected " + c[1] + "\n    threw    " + e.getMessage());
                 }
-            }
-        }
-        assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
-    }
-
-    // A box cast to a primitive is passed to the cast function as it is, so the null-safe Object overload runs, as
-    // javac binds it; recorded so, rather than as the overload the box would reach by unboxing.
-    @Test
-    public void testBoxedCastBindsObjectOverload() throws Exception {
-        final String qlfu = "QueryLanguageFunctionUtils.";
-        final List<String> mismatches = new ArrayList<>();
-        for (final String[] c : new String[][] {
-                {"(int) myIntObj", "intCast(myIntObj)", qlfu + "intCast(Object)"},
-                {"(long) myLongObj", "longCast(myLongObj)", qlfu + "longCast(Object)"},
-                {"(double) myDoubleObj", "doubleCast(myDoubleObj)", qlfu + "doubleCast(Object)"},
-                {"(float) myFloatObj", "floatCast(myFloatObj)", qlfu + "floatCast(Object)"},
-                {"(short) myShortObj", "shortCast(myShortObj)", qlfu + "shortCast(Object)"},
-                {"(byte) myByteObj", "byteCast(myByteObj)", qlfu + "byteCast(Object)"},
-                {"(char) myCharObj", "charCast(myCharObj)", qlfu + "charCast(Object)"},
-                // unboxed by its own cast function, then widened
-                {"(long) myIntObj", "longCast(intCast(myIntObj))",
-                        qlfu + "longCast(int), " + qlfu + "intCast(Object)"},
-                {"(double) myByteObj", "doubleCast(byteCast(myByteObj))",
-                        qlfu + "doubleCast(byte), " + qlfu + "byteCast(Object)"}}) {
-            final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
-                    staticImports, variables, variableParameterizedTypes).getResult();
-            final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
-                    .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
-                            + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
-                                    .collect(Collectors.joining(","))
-                            + ")")
-                    .collect(Collectors.joining(", "));
-            if (!c[1].equals(r.getConvertedExpression()) || !c[2].equals(methods)) {
-                mismatches.add(c[0] + "\n    expected " + c[1] + "  [" + c[2] + "]\n    actual   "
-                        + r.getConvertedExpression() + "  [" + methods + "]");
             }
         }
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());

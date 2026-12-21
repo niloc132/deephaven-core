@@ -267,9 +267,8 @@ public final class QueryLanguageParser {
             new ArgumentConversion(overloadResolver, primitiveScopeVariables, unboxArguments)
                     .apply((Expression) wrapperNode.getChildNodes().get(0));
             // before JavacShaping, which rewrites the tree into javac's source
-            final MethodInvocationCollector.Used used =
-                    new MethodInvocationCollector(overloadResolver, classLookup, pyCallableWrapperImplName)
-                            .collect((Expression) wrapperNode.getChildNodes().get(0));
+            final MethodInvocationCollector.Used used = new MethodInvocationCollector(overloadResolver)
+                    .collect((Expression) wrapperNode.getChildNodes().get(0));
             // PARITY(DH-24517): hash order, as before; the kernel formula orders its column parameters by a HashMap of
             // the same names and its adapter passes chunks in this set's order
             final HashSet<String> variablesUsed = new HashSet<>(used.variables);

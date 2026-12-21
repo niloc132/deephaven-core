@@ -245,7 +245,9 @@ public class TestTypeAttributor {
         assertNone(mismatches);
     }
 
-    // The function an operator or cast becomes is recorded on it; operators that stay operators record none.
+    // The function an operator or cast becomes is recorded on it; operators that stay operators record none. A box
+    // cast to a primitive binds the cast function's null-safe Object overload, as javac does, and when the cast also
+    // widens, that overload unboxes it first.
     @Test
     public void members() {
         final List<String> mismatches = new ArrayList<>();
@@ -257,20 +259,28 @@ public class TestTypeAttributor {
                 {"-B", "negate(int)"},
                 {"!Z", "not(java.lang.Boolean)"},
                 {"(long) X", "longCast(int)"},
-                {"(long) B", "longCast(int)"},
+                {"(int) B", "intCast(java.lang.Object)"},
+                {"(long) B", "longCast(int) after intCast(java.lang.Object)"},
+                {"(double) B", "doubleCast(int) after intCast(java.lang.Object)"},
                 {"S + X", "none"},
                 {"(Integer) X", "none"}}) {
             final Expression parsed = attribute(c[0]);
-            final String actual = parsed.containsData(TypeAttributor.MEMBER)
-                    ? parsed.getData(TypeAttributor.MEMBER).getName() + "(" + java.util.Arrays
-                            .stream(parsed.getData(TypeAttributor.MEMBER).getParameterTypes())
-                            .map(Class::getName).collect(Collectors.joining(",")) + ")"
-                    : "none";
+            final String actual = (parsed.containsData(TypeAttributor.MEMBER)
+                    ? signature(parsed.getData(TypeAttributor.MEMBER))
+                    : "none")
+                    + (parsed.containsData(TypeAttributor.UNBOXING_MEMBER)
+                            ? " after " + signature(parsed.getData(TypeAttributor.UNBOXING_MEMBER))
+                            : "");
             if (!actual.equals(c[1])) {
                 mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
             }
         }
         assertNone(mismatches);
+    }
+
+    private static String signature(final java.lang.reflect.Executable member) {
+        return member.getName() + "(" + java.util.Arrays.stream(member.getParameterTypes()).map(Class::getName)
+                .collect(Collectors.joining(",")) + ")";
     }
 
     // Branch types unify by the language's assignability rule, preferring the primitive; the parser's wider type for
