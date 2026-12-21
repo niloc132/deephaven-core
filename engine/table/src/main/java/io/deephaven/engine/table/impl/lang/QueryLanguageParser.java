@@ -14,6 +14,7 @@ import io.deephaven.engine.table.impl.lang.javac.JavacShaping;
 import io.deephaven.engine.table.impl.lang.pass.ArgumentConversion;
 import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
+import io.deephaven.engine.table.impl.lang.pass.MethodInvocationCollector;
 import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 import io.deephaven.engine.table.impl.lang.pass.PythonCallPass;
@@ -269,6 +270,15 @@ public final class QueryLanguageParser {
                     new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments, name -> {
                     }), primitiveScopeVariables, unboxArguments)
                     .apply((Expression) wrapperNode.getChildNodes().get(0));
+            // TODO BEFORE MERGE (DH-24517 N3.4): compared with the javac visit's lists below, until the result uses it
+            final MethodInvocationCollector.Used used = VERIFY_AST_CHANGES
+                    ? new MethodInvocationCollector(
+                            new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
+                                    name -> {
+                                    }),
+                            classLookup, pyCallableWrapperImplName)
+                            .collect((Expression) wrapperNode.getChildNodes().get(0))
+                    : null;
 
             final JavacShaping javacShaping = new JavacShaping(this.queryScopeVariables,
                     this.columnVariables, variablesUsed, formulaMethodInvocations, nameResolver,
@@ -284,6 +294,7 @@ public final class QueryLanguageParser {
 
             if (VERIFY_AST_CHANGES) {
                 javacShaping.checkTypes(userNodes);
+                checkUsed(used, variablesUsed, formulaMethodInvocations);
             }
 
             if (type == NULL_CLASS) {
@@ -383,6 +394,35 @@ public final class QueryLanguageParser {
             newException.setStackTrace(e.getStackTrace());
 
             throw newException;
+        }
+    }
+
+    // TODO BEFORE MERGE (DH-24517 N3.4): the transitional comparison of MethodInvocationCollector's lists with the
+    // javac visit's, as sets; reports every difference at once.
+    private static void checkUsed(final MethodInvocationCollector.Used used, final Set<String> variablesUsed,
+            final FormulaMethodInvocations invocations) {
+        final List<String> differences = new ArrayList<>();
+        difference("methods", used.methods, invocations.getUsedMethods(), differences);
+        difference("constructors", used.constructors, invocations.getUsedConstructors(), differences);
+        difference("variables", used.variables, variablesUsed, differences);
+        if (used.implicitCalls != invocations.hasImplicitCalls()) {
+            differences.add("implicit calls: collector " + used.implicitCalls + ", visit "
+                    + invocations.hasImplicitCalls());
+        }
+        if (!differences.isEmpty()) {
+            throw new ParserVerificationFailure(
+                    "Method invocation collector differs:\n    " + String.join("\n    ", differences));
+        }
+    }
+
+    private static void difference(final String what, final Set<?> collected, final Set<?> visited,
+            final List<String> differences) {
+        final Set<Object> onlyCollected = new LinkedHashSet<>(collected);
+        onlyCollected.removeAll(visited);
+        final Set<Object> onlyVisited = new LinkedHashSet<>(visited);
+        onlyVisited.removeAll(collected);
+        if (!onlyCollected.isEmpty() || !onlyVisited.isEmpty()) {
+            differences.add(what + ": collector only " + onlyCollected + ", visit only " + onlyVisited);
         }
     }
 

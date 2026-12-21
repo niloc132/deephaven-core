@@ -15,6 +15,8 @@ import com.github.javaparser.ast.expr.UnaryExpr;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.util.type.TypeUtils;
 
+import java.lang.reflect.Method;
+
 /**
  * Replaces the operators, casts and indexing that {@link TypeAttributor} bound to a function with calls of it:
  * {@code a + b} becomes {@code plus(a, b)}, {@code a != b} becomes {@code !eq(a, b)}, {@code x == null} becomes
@@ -24,8 +26,8 @@ import io.deephaven.util.type.TypeUtils;
  * on two booleans, {@code !} and {@code -} on a boolean, reference and redundant casts, and array indexing.
  * <p>
  * Out: each call carries the replaced node's {@link TypeAttributor#TYPE TYPE} and {@link TypeAttributor#MEMBER MEMBER},
- * and {@link #LOWERED_FROM} pointing at it. A call created inside one is not typed; an unboxing {@code xValue()} is not
- * bound either, and an unboxing cast function is bound to {@link TypeAttributor#UNBOXING_MEMBER}.
+ * and {@link #LOWERED_FROM} pointing at it. A call created inside one is not typed, but is bound: an unboxing
+ * {@code xValue()} to the box's method, and an unboxing cast function to {@link TypeAttributor#UNBOXING_MEMBER}.
  */
 public final class OperatorLowering {
 
@@ -92,7 +94,10 @@ public final class OperatorLowering {
         final Class<?> operandType = operand.getData(TypeAttributor.TYPE);
         if (n.getOperator() == UnaryExpr.Operator.MINUS && TypeUtils.isBoxedType(operandType)) {
             // unbox to the operand's own primitive type, the overload TypeAttributor chose
-            operand = new MethodCallExpr(operand, TypeUtils.getUnboxedType(operandType).getName() + "Value");
+            final Class<?> unboxed = TypeUtils.getUnboxedType(operandType);
+            operand = new MethodCallExpr(operand, unboxed.getName() + "Value");
+            operand.setData(TypeAttributor.MEMBER,
+                    (Method) ArgumentConversion.unboxing(operandType, unboxed));
         }
         replace(n, call(n, new MethodCallExpr(
                 n.getOperator() == UnaryExpr.Operator.MINUS ? "negate" : "not", operand)));
