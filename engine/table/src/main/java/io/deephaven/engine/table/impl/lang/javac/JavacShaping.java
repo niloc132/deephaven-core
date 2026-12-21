@@ -85,7 +85,6 @@ import com.github.javaparser.ast.visitor.GenericVisitorWithDefaults;
 import com.github.javaparser.ast.visitor.VoidVisitor;
 import io.deephaven.base.verify.Assert;
 import io.deephaven.configuration.Configuration;
-import io.deephaven.engine.table.impl.lang.FormulaMethodInvocations;
 import io.deephaven.engine.table.impl.lang.pass.ArgumentConversion;
 import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
@@ -123,8 +122,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
 
     private final Map<String, Object> queryScopeVariables;
     private final Set<String> columnVariables;
-    private final Set<String> variablesUsed;
-    private final FormulaMethodInvocations formulaMethodInvocations;
     private final NameResolver nameResolver;
     private final OverloadResolver overloadResolver;
     private final ClassLookup classLookup;
@@ -133,22 +130,17 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
     /**
      * @param queryScopeVariables the query-scope values, by name
      * @param columnVariables the names that are columns
-     * @param variablesUsed receives the name of each variable the expression reads
-     * @param formulaMethodInvocations receives each method and constructor the expression calls
      * @param nameResolver binds the names this visit creates
      * @param overloadResolver resolves the calls this visit creates, and under verifyAstChanges the user's
      * @param classLookup finds the classes the types this visit creates name
      * @param pyCallableWrapperImplName the class that wraps a Python method called on an object
      */
     public JavacShaping(final Map<String, Object> queryScopeVariables,
-            final Set<String> columnVariables, final Set<String> variablesUsed,
-            final FormulaMethodInvocations formulaMethodInvocations, final NameResolver nameResolver,
+            final Set<String> columnVariables, final NameResolver nameResolver,
             final OverloadResolver overloadResolver, final ClassLookup classLookup,
             final String pyCallableWrapperImplName) {
         this.queryScopeVariables = queryScopeVariables;
         this.columnVariables = columnVariables;
-        this.variablesUsed = variablesUsed;
-        this.formulaMethodInvocations = formulaMethodInvocations;
         this.nameResolver = nameResolver;
         this.overloadResolver = overloadResolver;
         this.classLookup = classLookup;
@@ -485,7 +477,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         final NameResolver.Binding binding = n.getData(NameResolver.BINDING);
         switch (binding.kind()) {
             case VARIABLE:
-                variablesUsed.add(nameStr);
                 return binding.type();
             case UNRESOLVED:
                 throw new ParserResolutionFailure("Cannot find variable or class " + nameStr);
@@ -946,13 +937,10 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
             final NodeList<Expression> getAttributeArgs = new NodeList<>();
             getAttributeArgs.add(new StringLiteralExpr(n.getNameAsString()));
 
-            // replace the field access with the getAttribute() call
-            // we do not need to visit() (since we already visited the scope), but record the call for the formula
-            // validator, as a visit would
+            // replace the field access with the getAttribute() call; we do not need to visit() it, since we already
+            // visited the scope
             final MethodCallExpr pyGetAttributeMethodCall =
                     new MethodCallExpr(n.getScope(), GET_ATTRIBUTE_METHOD_NAME, getAttributeArgs);
-            formulaMethodInvocations.add(overloadResolver.resolveMethod(scopeType, GET_ATTRIBUTE_METHOD_NAME,
-                    new Class<?>[] {String.class}, new Class<?>[1][]));
             replaceChildExpression(
                     n.getParentNode().orElseThrow(),
                     n,
@@ -1138,8 +1126,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         n.setArguments(NodeList.nodeList(convertedArgExpressions));
 
         if (OverloadResolver.isPotentialImplicitCall(methodName, method.getDeclaringClass())) {
-            // TODO: DH-20402: figure out how to handle this better
-            formulaMethodInvocations.setUsedImplicitCall();
             if (scopeType == null) { // python func call or Groovy closure call
                 /*
                  * @formatter:off
@@ -1227,8 +1213,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
                     return callMethodCall.accept(typeRecorder, args);
                 }
             }
-        } else { // Groovy or Java method call (or explicit python call)
-            formulaMethodInvocations.add(method);
         }
 
         final Class<?>[] argTypes = visitArguments(convertedArgExpressions, args);
@@ -1438,7 +1422,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
             constructor = overloadResolver.resolveConstructor(ret, expressionTypes, typeArguments);
             recordMember(n, constructor);
         }
-        formulaMethodInvocations.add(constructor);
 
         expressions = convertArguments(n, constructor, expressionTypes, typeArguments, expressions);
         n.setArguments(NodeList.nodeList(expressions));

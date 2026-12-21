@@ -63,8 +63,8 @@ public class TestTypeAttributor {
         final NameResolver names = new NameResolver(PACKAGES, List.of(), STATICS, VARIABLES);
         names.resolve(parsed);
         new TypeAttributor(names, new ClassLookup(PACKAGES, List.of(), STATICS),
-                new OverloadResolver(STATICS, VARIABLES, TYPE_ARGUMENTS, name -> {
-                }), PRIMITIVE_SCOPE_VARIABLES, new ScopeFunctions(VALUES)).attribute(parsed);
+                new OverloadResolver(STATICS, VARIABLES, TYPE_ARGUMENTS), PRIMITIVE_SCOPE_VARIABLES,
+                new ScopeFunctions(VALUES)).attribute(parsed);
         return parsed;
     }
 

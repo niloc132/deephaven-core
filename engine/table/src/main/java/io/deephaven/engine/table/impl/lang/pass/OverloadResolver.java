@@ -34,7 +34,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /**
  * Chooses the method or constructor a call binds to, given its argument types, and the type the call returns.
@@ -56,23 +55,19 @@ public final class OverloadResolver {
     private final Collection<Class<?>> staticImports;
     private final Map<String, Class<?>> variables;
     private final Map<String, Class<?>[]> variableTypeArguments;
-    private final Consumer<String> implicitCallVariableUsed;
 
     /**
      * @param staticImports classes whose static methods unqualified calls search, in this collection's order
      * @param variables variable names and their declared types
      * @param variableTypeArguments variable names and their declared type arguments
-     * @param implicitCallVariableUsed told the name of a variable an unqualified call binds to implicitly
      */
     public OverloadResolver(
             final Collection<Class<?>> staticImports,
             final Map<String, Class<?>> variables,
-            final Map<String, Class<?>[]> variableTypeArguments,
-            final Consumer<String> implicitCallVariableUsed) {
+            final Map<String, Class<?>[]> variableTypeArguments) {
         this.staticImports = staticImports;
         this.variables = variables;
         this.variableTypeArguments = variableTypeArguments;
-        this.implicitCallVariableUsed = implicitCallVariableUsed;
     }
 
     /**
@@ -102,9 +97,6 @@ public final class OverloadResolver {
                     for (Method method : methodClass.getMethods()) {
                         possiblyAddExecutable(acceptableMethods, method, "call", paramTypes, typeArguments);
                     }
-                }
-                if (!acceptableMethods.isEmpty()) {
-                    implicitCallVariableUsed.accept(methodName);
                 }
             }
         } else {

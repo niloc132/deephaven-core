@@ -2064,14 +2064,14 @@ public class TestQueryLanguageParser {
         throw new AssertionError("parsed: " + expression);
     }
 
-    // Each method a formula calls is recorded once, however often it is called or visited, in the order the parser
-    // binds them: a call before the calls in its arguments, an operator's operands before the operator.
+    // Each method a formula calls is recorded once, however often it is called, in source order: a call or operator
+    // before the calls in its arguments or operands.
     @Test
     public void testUsedMethodsInBindingOrder() throws Exception {
         final List<String> mismatches = new ArrayList<>();
         for (final String[] c : new String[][] {
                 {"plus(myInt, 1) + plus(myInt, 2)", "QueryLanguageFunctionUtils.plus"},
-                {"myString.length() + myString.length()", "String.length, QueryLanguageFunctionUtils.plus"},
+                {"myString.length() + myString.length()", "QueryLanguageFunctionUtils.plus, String.length"},
                 {"Math.abs(myString.length())", "Math.abs, String.length"}}) {
             final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
                     variables, variableParameterizedTypes).getResult().formulaMethodInvocations().getUsedMethods()
@@ -2100,8 +2100,9 @@ public class TestQueryLanguageParser {
         assertTrue("getAttribute not recorded:\n" + String.join("\n", missing), missing.isEmpty());
     }
 
-    // Operators, casts and indexing over operands of each kind, with the methods recorded in order: today's output,
-    // which lowering them before the visit (DH-24517) must keep. Functions of QueryLanguageFunctionUtils unqualified.
+    // Operators, casts and indexing over operands of each kind, with the methods recorded in source order: today's
+    // output, which lowering them before the visit (DH-24517) must keep. Functions of QueryLanguageFunctionUtils
+    // unqualified.
     @Test
     public void testOperatorOutputAndMethodOrder() throws Exception {
         final Map<String, Class<?>> declared = Map.of("myPyBoolObj", Boolean.class, "myPyInt", int.class);
@@ -2130,7 +2131,7 @@ public class TestQueryLanguageParser {
                     {"myBoolean ? myInt < 2 : myBooleanObj", "myBoolean ? (Boolean) (less(myInt, 2)) : myBooleanObj",
                             "less"},
                     {"myBoolean ? -myInt > 0 : myBooleanObj",
-                            "myBoolean ? (Boolean) (greater(negate(myInt), 0)) : myBooleanObj", "negate, greater"},
+                            "myBoolean ? (Boolean) (greater(negate(myInt), 0)) : myBooleanObj", "greater, negate"},
                     {"myBoolean ? myBooleanObj : myInt == 1", "myBoolean ? myBooleanObj : (Boolean) (eq(myInt, 1))",
                             "eq"},
                     {"myBoolean ? myPyBoolObj(1) == true : myBooleanObj",
@@ -2138,8 +2139,8 @@ public class TestQueryLanguageParser {
                             "eq"},
                     {"(Object) (myInt + 1)", "(Object) (plus(myInt, 1))", "plus"},
                     // unary operators, casts and indexing, including the calls the parser adds inside them
-                    {"-myIntObj", "negate(myIntObj.intValue())", "Integer.intValue, negate"},
-                    {"(long) myIntObj", "longCast(intCast(myIntObj))", "intCast, longCast"},
+                    {"-myIntObj", "negate(myIntObj.intValue())", "negate, Integer.intValue"},
+                    {"(long) myIntObj", "longCast(intCast(myIntObj))", "longCast, intCast"},
                     {"-myString.length()", "negate(myString.length())", "negate, String.length"},
                     {"(long) myString.length()", "longCast(myString.length())", "longCast, String.length"},
                     {"-(myInt + 1)", "negate((plus(myInt, 1)))", "negate, plus"},
@@ -2147,18 +2148,18 @@ public class TestQueryLanguageParser {
                     {"!(myInt > 1)", "!(greater(myInt, 1))", "greater"},
                     {"(long) myIntVector[0]", "longCast(myIntVector.get(longCast(0)))", "longCast, IntVector.get"},
                     {"-myIntVector[0]", "negate(myIntVector.get(longCast(0)))", "negate, IntVector.get, longCast"},
-                    // binary operators: operands first, argument conversions after
+                    // binary operators: the operator first, argument conversions after its operands' calls
                     {"myString.length() + myString.length()", "plus(myString.length(), myString.length())",
-                            "String.length, plus"},
+                            "plus, String.length"},
                     {"myIntVector + 1", "plusArray(VectorConversions.nullSafeVectorToArray(myIntVector), 1)",
                             "plusArray, VectorConversions.nullSafeVectorToArray"},
                     {"myIntVector[0] + myIntVector[1]",
                             "plus(myIntVector.get(longCast(0)), myIntVector.get(longCast(1)))",
-                            "IntVector.get, longCast, plus"},
+                            "plus, IntVector.get, longCast"},
                     {"myIntObj + myIntObj", "plus(myIntObj.intValue(), myIntObj.intValue())", "plus, Integer.intValue"},
                     {"myIntObj != null", "!isNull((java.lang.Object) myIntObj)", "Basic.isNull"},
                     {"myIntVector[0] == null", "isNull(myIntVector.get(longCast(0)))",
-                            "IntVector.get, longCast, Basic.isNull"},
+                            "Basic.isNull, IntVector.get, longCast"},
                     // Python calls as operands
                     {"myPyBoolObj(1) == myBooleanObj", "eq((java.lang.Boolean) myPyBoolObj.call(1), myBooleanObj)",
                             "eq"},
@@ -2167,7 +2168,7 @@ public class TestQueryLanguageParser {
                     {"!myPyBoolObj(1)", "not((java.lang.Boolean) myPyBoolObj.call(1))", "not"},
                     {"myPyBoolObj(1) == null", "isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
                     {"myPyBoolObj(1) != null", "!isNull((java.lang.Boolean) myPyBoolObj.call(1))", "Basic.isNull"},
-                    {"myPyInt(1) + 1", "plus(intCast(myPyInt.call(1)), 1)", "intCast, plus"},
+                    {"myPyInt(1) + 1", "plus(intCast(myPyInt.call(1)), 1)", "plus, intCast"},
                     {"-myPyInt(1)", "negate(intCast(myPyInt.call(1)))", "negate, intCast"},
                     {"(long) myPyInt(1)", "longCast(intCast(myPyInt.call(1)))", "longCast, intCast"}}) {
                 try {
@@ -2294,8 +2295,7 @@ public class TestQueryLanguageParser {
     }
 
     // A box cast to a primitive is passed to the cast function as it is, so the null-safe Object overload runs, as
-    // javac
-    // binds it; recorded so, rather than as the overload the box would reach by unboxing.
+    // javac binds it; recorded so, rather than as the overload the box would reach by unboxing.
     @Test
     public void testBoxedCastBindsObjectOverload() throws Exception {
         final String qlfu = "QueryLanguageFunctionUtils.";
@@ -2310,9 +2310,9 @@ public class TestQueryLanguageParser {
                 {"(char) myCharObj", "charCast(myCharObj)", qlfu + "charCast(Object)"},
                 // unboxed by its own cast function, then widened
                 {"(long) myIntObj", "longCast(intCast(myIntObj))",
-                        qlfu + "intCast(Object), " + qlfu + "longCast(int)"},
+                        qlfu + "longCast(int), " + qlfu + "intCast(Object)"},
                 {"(double) myByteObj", "doubleCast(byteCast(myByteObj))",
-                        qlfu + "byteCast(Object), " + qlfu + "doubleCast(byte)"}}) {
+                        qlfu + "doubleCast(byte), " + qlfu + "byteCast(Object)"}}) {
             final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
                     staticImports, variables, variableParameterizedTypes).getResult();
             final String methods = r.formulaMethodInvocations().getUsedMethods().stream()

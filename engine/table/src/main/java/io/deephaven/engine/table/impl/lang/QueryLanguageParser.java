@@ -216,9 +216,8 @@ public final class QueryLanguageParser {
         final NameResolver nameResolver =
                 new NameResolver(this.packageImports, this.classImports, this.staticImports, this.variables);
         final ClassLookup classLookup = new ClassLookup(this.packageImports, this.classImports, this.staticImports);
-        final HashSet<String> variablesUsed = new HashSet<>();
-        // the methods and constructors the formula calls, for validation
-        final FormulaMethodInvocations formulaMethodInvocations = new FormulaMethodInvocations();
+        final OverloadResolver overloadResolver =
+                new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments);
 
         Assert.nonempty(pyCallableWrapperImplName, "pyCallableWrapperImplName");
 
@@ -250,9 +249,8 @@ public final class QueryLanguageParser {
                     primitiveScopeVariables.add(name);
                 }
             }
-            new TypeAttributor(nameResolver, classLookup,
-                    new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments, name -> {
-                    }), primitiveScopeVariables, new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
+            new TypeAttributor(nameResolver, classLookup, overloadResolver, primitiveScopeVariables,
+                    new ScopeFunctions(this.queryScopeVariables)).attribute(expr);
             final List<Node> userNodes = VERIFY_AST_CHANGES ? expr.findAll(Node.class) : null;
 
             // an expression the type pass rejects reports every error it found
@@ -266,25 +264,19 @@ public final class QueryLanguageParser {
 
             new PythonCallPass(this.queryScopeVariables).apply(expr);
             new OperatorLowering().apply(expr);
-            new ArgumentConversion(
-                    new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments, name -> {
-                    }), primitiveScopeVariables, unboxArguments)
+            new ArgumentConversion(overloadResolver, primitiveScopeVariables, unboxArguments)
                     .apply((Expression) wrapperNode.getChildNodes().get(0));
-            // TODO BEFORE MERGE (DH-24517 N3.4): compared with the javac visit's lists below, until the result uses it
-            final MethodInvocationCollector.Used used = VERIFY_AST_CHANGES
-                    ? new MethodInvocationCollector(
-                            new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
-                                    name -> {
-                                    }),
-                            classLookup, pyCallableWrapperImplName)
-                            .collect((Expression) wrapperNode.getChildNodes().get(0))
-                    : null;
+            // before JavacShaping, which rewrites the tree into javac's source
+            final MethodInvocationCollector.Used used =
+                    new MethodInvocationCollector(overloadResolver, classLookup, pyCallableWrapperImplName)
+                            .collect((Expression) wrapperNode.getChildNodes().get(0));
+            // PARITY(DH-24517): hash order, as before; the kernel formula orders its column parameters by a HashMap of
+            // the same names and its adapter passes chunks in this set's order
+            final HashSet<String> variablesUsed = new HashSet<>(used.variables);
+            final FormulaMethodInvocations formulaMethodInvocations = used.invocations();
 
-            final JavacShaping javacShaping = new JavacShaping(this.queryScopeVariables,
-                    this.columnVariables, variablesUsed, formulaMethodInvocations, nameResolver,
-                    new OverloadResolver(this.staticImports, this.variables, this.variableTypeArguments,
-                            variablesUsed::add),
-                    classLookup, pyCallableWrapperImplName);
+            final JavacShaping javacShaping = new JavacShaping(this.queryScopeVariables, this.columnVariables,
+                    nameResolver, overloadResolver, classLookup, pyCallableWrapperImplName);
             // lowering may have replaced the root
             Class<?> type = javacShaping.apply(wrapperNode.getChildNodes().get(0));
 
@@ -294,7 +286,6 @@ public final class QueryLanguageParser {
 
             if (VERIFY_AST_CHANGES) {
                 javacShaping.checkTypes(userNodes);
-                checkUsed(used, variablesUsed, formulaMethodInvocations);
             }
 
             if (type == NULL_CLASS) {
@@ -394,35 +385,6 @@ public final class QueryLanguageParser {
             newException.setStackTrace(e.getStackTrace());
 
             throw newException;
-        }
-    }
-
-    // TODO BEFORE MERGE (DH-24517 N3.4): the transitional comparison of MethodInvocationCollector's lists with the
-    // javac visit's, as sets; reports every difference at once.
-    private static void checkUsed(final MethodInvocationCollector.Used used, final Set<String> variablesUsed,
-            final FormulaMethodInvocations invocations) {
-        final List<String> differences = new ArrayList<>();
-        difference("methods", used.methods, invocations.getUsedMethods(), differences);
-        difference("constructors", used.constructors, invocations.getUsedConstructors(), differences);
-        difference("variables", used.variables, variablesUsed, differences);
-        if (used.implicitCalls != invocations.hasImplicitCalls()) {
-            differences.add("implicit calls: collector " + used.implicitCalls + ", visit "
-                    + invocations.hasImplicitCalls());
-        }
-        if (!differences.isEmpty()) {
-            throw new ParserVerificationFailure(
-                    "Method invocation collector differs:\n    " + String.join("\n    ", differences));
-        }
-    }
-
-    private static void difference(final String what, final Set<?> collected, final Set<?> visited,
-            final List<String> differences) {
-        final Set<Object> onlyCollected = new LinkedHashSet<>(collected);
-        onlyCollected.removeAll(visited);
-        final Set<Object> onlyVisited = new LinkedHashSet<>(visited);
-        onlyVisited.removeAll(collected);
-        if (!onlyCollected.isEmpty() || !onlyVisited.isEmpty()) {
-            differences.add(what + ": collector only " + onlyCollected + ", visit only " + onlyVisited);
         }
     }
 

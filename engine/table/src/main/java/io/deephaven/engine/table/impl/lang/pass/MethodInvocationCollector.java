@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import io.deephaven.engine.table.impl.lang.FormulaMethodInvocations;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.util.PyCallableWrapper;
 import org.jpy.PyObject;
@@ -25,11 +26,11 @@ import java.util.Set;
  * whether it calls a query-scope function implicitly, and the variables it reads. Reads the bound tree after
  * {@link ArgumentConversion}, in source order: a call before the calls in its arguments. Reads only.
  * <p>
- * The lists are those the javac visit records today: each bound call and constructor, the members of its argument
- * conversions, a Python call's declared-return cast function, and for a Python method call {@code obj.m(x)} the
- * {@code getAttribute} and wrapper constructor it prints as; a Python attribute read is its {@code getAttribute}. A
- * call through a query-scope function (a Python callable, or a Groovy closure called by name) is flagged rather than
- * listed, except that a Groovy closure's {@code call} is listed too.
+ * Listed: each bound call and constructor, the members of its argument conversions, a Python call's declared-return
+ * cast function, and for a Python method call {@code obj.m(x)} the {@code getAttribute} and wrapper constructor it
+ * prints as; a Python attribute read is its {@code getAttribute}. A call through a query-scope function (a Python
+ * callable, or a Groovy closure called by name) is flagged rather than listed, except that a Groovy closure's
+ * {@code call} is listed too.
  */
 public final class MethodInvocationCollector {
 
@@ -38,7 +39,18 @@ public final class MethodInvocationCollector {
         public final Set<Method> methods = new LinkedHashSet<>();
         public final Set<Constructor<?>> constructors = new LinkedHashSet<>();
         public boolean implicitCalls;
-        public final Set<String> variables = new LinkedHashSet<>();
+        public final LinkedHashSet<String> variables = new LinkedHashSet<>();
+
+        /** The methods, constructors and implicit-call flag, as the parser's result reports them. */
+        public FormulaMethodInvocations invocations() {
+            final FormulaMethodInvocations invocations = new FormulaMethodInvocations();
+            methods.forEach(invocations::add);
+            constructors.forEach(invocations::add);
+            if (implicitCalls) {
+                invocations.setUsedImplicitCall();
+            }
+            return invocations;
+        }
     }
 
     private final OverloadResolver overloadResolver;
@@ -88,6 +100,7 @@ public final class MethodInvocationCollector {
         if (!OverloadResolver.isPotentialImplicitCall(name, method.getDeclaringClass())) {
             used.methods.add(method);
         } else {
+            // TODO: DH-20402: figure out how to handle this better
             used.implicitCalls = true;
             if (n.getScope().isEmpty()) {
                 // f(x) is f.call(x): the function is a variable
