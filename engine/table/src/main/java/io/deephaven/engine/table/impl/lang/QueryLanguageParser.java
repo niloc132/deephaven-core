@@ -205,15 +205,18 @@ public final class QueryLanguageParser {
         // time literals, backticks and single equals, before JavaParser
         final TimeLiteralReplacedExpression preparsed = PreparseScanner.preparse(expression);
         Require.neqNull(variables, "variables");
+        final Map<String, Object> scope = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         if (preparsed.getNewVariables().isEmpty()) {
             this.variables = variables;
+            this.queryScopeVariables = scope;
         } else {
-            // the time-literal variables come last, as FormulaAnalyzer added them
+            // the time literals are query-scope variables of their own, after the caller's
             this.variables = new HashMap<>(variables);
             this.variables.putAll(preparsed.getNewVariables());
+            this.queryScopeVariables = new HashMap<>(scope);
+            this.queryScopeVariables.putAll(preparsed.getValues());
         }
         this.variableTypeArguments = Require.neqNull(variableTypeArguments, "variableTypeArguments");
-        this.queryScopeVariables = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
         // binds names, both those the user wrote and those the parser creates
         final NameResolver nameResolver =
@@ -326,7 +329,7 @@ public final class QueryLanguageParser {
                     // make sure the parser has no problem reparsing its own output and makes no changes to it.
                     final QueryLanguageParser validationQueryLanguageParser = new QueryLanguageParser(
                             printedSource, packageImports, classImports, staticImports, this.variables,
-                            variableTypeArguments, queryScopeVariables, columnVariables, false, false,
+                            variableTypeArguments, this.queryScopeVariables, columnVariables, false, false,
                             pyCallableWrapperImplName);
 
                     final String reparsedSource = validationQueryLanguageParser.result.source;

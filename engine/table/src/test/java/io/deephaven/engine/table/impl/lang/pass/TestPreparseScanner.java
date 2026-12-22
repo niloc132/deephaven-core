@@ -3,6 +3,7 @@
 //
 package io.deephaven.engine.table.impl.lang.pass;
 
+import io.deephaven.time.DateTimeUtils;
 import io.deephaven.time.TimeLiteralReplacedExpression;
 import org.junit.Test;
 
@@ -26,9 +27,7 @@ public class TestPreparseScanner {
         newVars.put("_instant0", Instant.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private Instant _instant0=DateTimeUtils.parseInstant(\"2010-01-01T12:34:56.891 NY\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_instant0", DateTimeUtils.parseInstant("2010-01-01T12:34:56.891 NY")), tlre.getValues());
     }
 
     @Test
@@ -40,9 +39,7 @@ public class TestPreparseScanner {
         newVars.put("_localDate0", LocalDate.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.LocalDate _localDate0=DateTimeUtils.parseLocalDate(\"2010-01-01\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_localDate0", LocalDate.of(2010, 1, 1)), tlre.getValues());
     }
 
     @Test
@@ -54,9 +51,7 @@ public class TestPreparseScanner {
         newVars.put("_duration0", Duration.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.Duration _duration0=DateTimeUtils.parseDuration(\"PT12:00\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_duration0", Duration.ofHours(12)), tlre.getValues());
     }
 
     @Test
@@ -68,8 +63,7 @@ public class TestPreparseScanner {
         newVars.put("_period0", Period.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals("        private java.time.Period _period0=DateTimeUtils.parsePeriod(\"P1Y\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_period0", Period.ofYears(1)), tlre.getValues());
     }
 
     @Test
@@ -81,8 +75,7 @@ public class TestPreparseScanner {
         newVars.put("_duration0", Duration.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals("        private java.time.Duration _duration0=DateTimeUtils.parseDuration(\"PT1H\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_duration0", Duration.ofHours(1)), tlre.getValues());
     }
 
     @Test
@@ -94,9 +87,7 @@ public class TestPreparseScanner {
         newVars.put("_localTime0", LocalTime.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.LocalTime _localTime0=DateTimeUtils.parseLocalTime(\"12:00\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_localTime0", LocalTime.of(12, 0)), tlre.getValues());
     }
 
     @Test
@@ -108,9 +99,7 @@ public class TestPreparseScanner {
         newVars.put("_timeZone0", ZoneId.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.ZoneId _timeZone0=DateTimeUtils.parseTimeZone(\"America/Denver\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_timeZone0", ZoneId.of("America/Denver")), tlre.getValues());
     }
 
     @Test
@@ -122,9 +111,7 @@ public class TestPreparseScanner {
         newVars.put("_timeZone0", ZoneId.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.ZoneId _timeZone0=DateTimeUtils.parseTimeZone(\"NY\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_timeZone0", DateTimeUtils.parseTimeZone("NY")), tlre.getValues());
     }
 
     @Test
@@ -135,7 +122,7 @@ public class TestPreparseScanner {
         final HashMap<String, Class<?>> newVars = new HashMap<>();
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals("", tlre.getInstanceVariablesString());
+        assertEquals(Map.of(), tlre.getValues());
     }
 
     @Test
@@ -155,10 +142,8 @@ public class TestPreparseScanner {
         newVars.put("_duration1", Duration.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.Duration _duration0=DateTimeUtils.parseDuration(\"PT12:00\");\n" +
-                        "        private java.time.Duration _duration1=DateTimeUtils.parseDuration(\"PT04:21\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_duration0", Duration.ofHours(12), "_duration1", Duration.ofMinutes(4 * 60 + 21)),
+                tlre.getValues());
     }
 
     @Test
@@ -171,10 +156,8 @@ public class TestPreparseScanner {
         newVars.put("_duration1", Duration.class);
         assertEquals(newVars, tlre.getNewVariables());
 
-        assertEquals(
-                "        private java.time.Duration _duration0=DateTimeUtils.parseDuration(\"PT12:00\");\n" +
-                        "        private java.time.Duration _duration1=DateTimeUtils.parseDuration(\"PT4H\");\n",
-                tlre.getInstanceVariablesString());
+        assertEquals(Map.of("_duration0", Duration.ofHours(12), "_duration1", Duration.ofHours(4)),
+                tlre.getValues());
     }
 
     // Each time-literal variable's literal, as written, for printing a formula back.

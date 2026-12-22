@@ -115,12 +115,11 @@ public class FormulaAnalyzer {
             returnedType = Boolean.class;
         }
         final String cookedFormulaString = queryLanguageResult.getConvertedExpression();
-        final String timeInstanceVariables = queryLanguageResult.getTimeConversionResult().getInstanceVariablesString();
         return new Result(returnedType,
                 usedColumns.toArray(String[]::new),
                 usedColumnArrays.toArray(String[]::new),
                 userParams.toArray(String[]::new),
-                rawFormulaString, cookedFormulaString, timeInstanceVariables,
+                rawFormulaString, cookedFormulaString,
                 queryLanguageResult.isConstantValueExpression());
     }
 
@@ -236,16 +235,13 @@ public class FormulaAnalyzer {
         public final FormulaSourceDescriptor sourceDescriptor;
         public final String rawFormulaString;
         public final String cookedFormulaString;
-        public final String timeInstanceVariables;
         public final boolean isConstantValueFormula;
 
         public Result(Class<?> returnedType, String[] usedColumns, String[] usedArrays, String[] usedParams,
-                String rawFormulaString, String cookedFormulaString, String timeInstanceVariables,
-                boolean isConstantValueFormula) {
+                String rawFormulaString, String cookedFormulaString, boolean isConstantValueFormula) {
             this.sourceDescriptor = new FormulaSourceDescriptor(returnedType, usedColumns, usedArrays, usedParams);
             this.rawFormulaString = rawFormulaString;
             this.cookedFormulaString = cookedFormulaString;
-            this.timeInstanceVariables = timeInstanceVariables;
             this.isConstantValueFormula = isConstantValueFormula;
         }
     }

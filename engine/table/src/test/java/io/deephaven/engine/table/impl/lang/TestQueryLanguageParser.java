@@ -2091,6 +2091,20 @@ public class TestQueryLanguageParser {
         assertTrue(String.join("\n", mismatches), mismatches.isEmpty());
     }
 
+    // A time literal is a query-scope variable holding its value, as one the user put in the scope would be.
+    @Test
+    public void testTimeLiteralsAreQueryScopeValues() throws Exception {
+        final Map<String, Object> scope = new HashMap<>(Map.of("myScopeValue", 5));
+        final QueryLanguageParser.Result result = new QueryLanguageParser("isNull('PT1s') || isNull('P2D')",
+                packageImports, classImports, staticImports, variables, variableParameterizedTypes, scope, null)
+                .getResult();
+        final Map<String, Object> expected = new HashMap<>(scope);
+        expected.put("_duration0", java.time.Duration.ofSeconds(1));
+        expected.put("_period0", java.time.Period.ofDays(2));
+        assertEquals(expected, result.getPossibleParams());
+        assertEquals("the caller's scope is left alone", Map.of("myScopeValue", 5), scope);
+    }
+
     // A Python attribute read is a getAttribute call, recorded for the formula validator wherever it appears.
     @Test
     public void testPythonFieldReadRecordsGetAttribute() throws Exception {

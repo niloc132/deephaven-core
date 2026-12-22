@@ -15,6 +15,7 @@ import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Rewrites formula text into Java that JavaParser accepts, in one pass: a time literal ({@code 'PT1s'}) becomes a
@@ -33,8 +34,8 @@ public final class PreparseScanner {
      */
     public static TimeLiteralReplacedExpression preparse(final String formula) {
         final StringBuilder converted = new StringBuilder(formula.length() + 16);
-        final StringBuilder instanceVariables = new StringBuilder();
         final HashMap<String, Class<?>> newVariables = new HashMap<>();
+        final Map<String, Object> values = new LinkedHashMap<>();
         final Map<String, String> literals = new LinkedHashMap<>();
         final int[] indices = new int[TimeKind.values().length];
 
@@ -64,11 +65,23 @@ public final class PreparseScanner {
                     // a char, an escaped char, or a bad empty one, left for JavaParser
                     converted.append(formula, pos, end);
                 } else {
-                    final TimeKind kind = TimeKind.of(content);
+                    Object value = null;
+                    TimeKind kind = null;
+                    for (final TimeKind candidate : TimeKind.values()) {
+                        if ((value = candidate.parse(content)) != null) {
+                            kind = candidate;
+                            break;
+                        }
+                    }
+                    if (kind == null) {
+                        throw new IllegalArgumentException(
+                                "Cannot parse literal as a datetime, date, time, duration, period, or timezone: "
+                                        + content);
+                    }
                     final String name = kind.prefix + indices[kind.ordinal()]++;
                     converted.append(name);
-                    instanceVariables.append(kind.declaration(name, content));
                     newVariables.put(name, kind.type);
+                    values.put(name, value);
                     literals.put(name, formula.substring(pos, end));
                 }
                 pos = end;
@@ -84,8 +97,7 @@ public final class PreparseScanner {
                 pos++;
             }
         }
-        return new TimeLiteralReplacedExpression(converted.toString(), instanceVariables.toString(), newVariables,
-                literals);
+        return new TimeLiteralReplacedExpression(converted.toString(), newVariables, values, literals);
     }
 
     // Appends the backtick string at start as a double-quoted one, escaping its double quotes, and returns the index
@@ -150,48 +162,28 @@ public final class PreparseScanner {
         return -1;
     }
 
-    /** The kinds of time literal, in the order a literal is tried, with the names and declarations they generate. */
+    /** The kinds of time literal, in the order a literal is tried, with the names they generate. */
     private enum TimeKind {
-        INSTANT("_instant", Instant.class, "Instant", "parseInstant"), PERIOD("_period", Period.class,
-                "java.time.Period", "parsePeriod"), DURATION("_duration", Duration.class, "java.time.Duration",
-                        "parseDuration"), LOCAL_DATE("_localDate", LocalDate.class, "java.time.LocalDate",
-                                "parseLocalDate"), LOCAL_TIME("_localTime", LocalTime.class, "java.time.LocalTime",
-                                        "parseLocalTime"), TIME_ZONE("_timeZone", ZoneId.class, "java.time.ZoneId",
-                                                "parseTimeZone");
+        INSTANT("_instant", Instant.class, DateTimeUtils::parseInstantQuiet), PERIOD("_period", Period.class,
+                DateTimeUtils::parsePeriodQuiet), DURATION("_duration", Duration.class,
+                        DateTimeUtils::parseDurationQuiet), LOCAL_DATE("_localDate", LocalDate.class,
+                                DateTimeUtils::parseLocalDateQuiet), LOCAL_TIME("_localTime", LocalTime.class,
+                                        DateTimeUtils::parseLocalTimeQuiet), TIME_ZONE("_timeZone", ZoneId.class,
+                                                DateTimeUtils::parseTimeZoneQuiet);
 
         private final String prefix;
         private final Class<?> type;
-        private final String declaredType;
-        private final String parseMethod;
+        private final Function<String, Object> parser;
 
-        TimeKind(final String prefix, final Class<?> type, final String declaredType, final String parseMethod) {
+        TimeKind(final String prefix, final Class<?> type, final Function<String, Object> parser) {
             this.prefix = prefix;
             this.type = type;
-            this.declaredType = declaredType;
-            this.parseMethod = parseMethod;
+            this.parser = parser;
         }
 
-        private String declaration(final String name, final String content) {
-            return "        private " + declaredType + " " + name + "=DateTimeUtils." + parseMethod + "(\"" + content
-                    + "\");\n";
-        }
-
-        private static TimeKind of(final String content) {
-            if (DateTimeUtils.parseInstantQuiet(content) != null) {
-                return INSTANT;
-            } else if (DateTimeUtils.parsePeriodQuiet(content) != null) {
-                return PERIOD;
-            } else if (DateTimeUtils.parseDurationQuiet(content) != null) {
-                return DURATION;
-            } else if (DateTimeUtils.parseLocalDateQuiet(content) != null) {
-                return LOCAL_DATE;
-            } else if (DateTimeUtils.parseLocalTimeQuiet(content) != null) {
-                return LOCAL_TIME;
-            } else if (DateTimeUtils.parseTimeZoneQuiet(content) != null) {
-                return TIME_ZONE;
-            }
-            throw new IllegalArgumentException(
-                    "Cannot parse literal as a datetime, date, time, duration, period, or timezone: " + content);
+        /** The literal's value as this kind, or null when it is not one. */
+        private Object parse(final String content) {
+            return parser.apply(content);
         }
     }
 }

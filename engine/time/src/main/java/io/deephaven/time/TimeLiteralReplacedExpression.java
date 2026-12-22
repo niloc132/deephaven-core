@@ -8,30 +8,29 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * TimeLiteralReplacedExpression is a query expression with time, period, and datetime literals replaced by instance
- * variables. This contains the converted formula, instance variable declarations, a map of types of the instance
- * variables, and the literal each one replaced.
+ * TimeLiteralReplacedExpression is a query expression with time, period, and datetime literals replaced by variables.
+ * This contains the converted formula, and the variables' types, values, and the literals they replaced.
  */
 public class TimeLiteralReplacedExpression {
     private final String convertedFormula;
-    private final String instanceVariablesString;
     private final HashMap<String, Class<?>> newVariables;
+    private final Map<String, Object> values;
     private final Map<String, String> literals;
 
     /**
      * @param convertedFormula the formula after replacing time, period, and datetime literals with variables
-     * @param instanceVariablesString declarations of the variables, for a generated class body
      * @param newVariables the variables' names and types
+     * @param values each variable's value, by name
      * @param literals each variable's literal as the formula wrote it, quotes included, by name
      */
     public TimeLiteralReplacedExpression(
             final String convertedFormula,
-            final String instanceVariablesString,
             final HashMap<String, Class<?>> newVariables,
+            final Map<String, Object> values,
             final Map<String, String> literals) {
         this.convertedFormula = convertedFormula;
-        this.instanceVariablesString = instanceVariablesString;
         this.newVariables = newVariables;
+        this.values = Collections.unmodifiableMap(values);
         this.literals = Collections.unmodifiableMap(literals);
     }
 
@@ -45,21 +44,21 @@ public class TimeLiteralReplacedExpression {
     }
 
     /**
-     * An expression that declares new instance variables.
+     * Gets a map of names and types of new variables.
      *
-     * @return expression that declares new instance variables.
-     */
-    public String getInstanceVariablesString() {
-        return instanceVariablesString;
-    }
-
-    /**
-     * Gets a map of names and types of new instance variables.
-     *
-     * @return a map of names and types of new instance variables.
+     * @return a map of names and types of new variables.
      */
     public HashMap<String, Class<?>> getNewVariables() {
         return newVariables;
+    }
+
+    /**
+     * Gets each new variable's value, by name.
+     *
+     * @return each new variable's value, by name.
+     */
+    public Map<String, Object> getValues() {
+        return values;
     }
 
     /**

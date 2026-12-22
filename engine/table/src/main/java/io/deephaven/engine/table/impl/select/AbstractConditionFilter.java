@@ -25,7 +25,6 @@ import io.deephaven.engine.table.impl.select.python.DeephavenCompatibleFunction;
 import io.deephaven.engine.util.PyCallableWrapperJpyImpl;
 import io.deephaven.internal.log.LoggerFactory;
 import io.deephaven.io.logger.Logger;
-import io.deephaven.time.TimeLiteralReplacedExpression;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jpy.PyObject;
@@ -160,7 +159,7 @@ public abstract class AbstractConditionFilter extends WhereFilterImpl implements
                 final Class<?> resultType = result.getType();
                 checkReturnType(result, resultType);
 
-                generateFilterCode(tableDefinition, result.getTimeConversionResult(), result, compilationProcessor);
+                generateFilterCode(tableDefinition, result, compilationProcessor);
                 initialized = true;
             }
         } catch (Exception e) {
@@ -289,7 +288,6 @@ public abstract class AbstractConditionFilter extends WhereFilterImpl implements
 
     protected abstract void generateFilterCode(
             @NotNull TableDefinition tableDefinition,
-            @NotNull TimeLiteralReplacedExpression timeConversionResult,
             @NotNull QueryLanguageParser.Result result,
             @NotNull QueryCompilerRequestProcessor compilationProcessor)
             throws MalformedURLException, ClassNotFoundException;
