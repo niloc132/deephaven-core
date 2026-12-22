@@ -16,6 +16,7 @@ import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.MethodInvocationCollector;
 import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
+import io.deephaven.engine.table.impl.lang.pass.ShiftedColumnRewriter;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 import io.deephaven.engine.table.impl.lang.pass.PythonCallPass;
 import io.deephaven.engine.table.impl.lang.pass.ScopeFunctions;
@@ -24,7 +25,6 @@ import io.deephaven.base.Pair;
 import io.deephaven.base.verify.Assert;
 import io.deephaven.base.verify.Require;
 import io.deephaven.configuration.Configuration;
-import io.deephaven.engine.table.impl.ShiftedColumnsFactory;
 import io.deephaven.engine.table.impl.select.ShiftedColumnDefinition;
 import io.deephaven.engine.util.PyCallableWrapperJpyImpl;
 import io.deephaven.internal.log.LoggerFactory;
@@ -234,7 +234,7 @@ public final class QueryLanguageParser {
             final Expression expr = JavaExpressionParser.parseExpression(expression);
             final boolean isConstantValueExpression = JavaExpressionParser.isConstantValueExpression(expr);
             final Pair<String, Set<ShiftedColumnDefinition>> shiftedColumnDefinitions =
-                    ShiftedColumnsFactory.getShiftedColumnDefinitions(expr);
+                    ShiftedColumnRewriter.rewrite(expression, expr);
 
             WrapperNode wrapperNode = new WrapperNode(expr);
             expr.setParentNode(wrapperNode);
