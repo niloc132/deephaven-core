@@ -31,6 +31,7 @@ import io.deephaven.vector.ObjectVector;
 import org.jpy.PyObject;
 
 import java.lang.reflect.Array;
+import java.math.BigInteger;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.time.Instant;
@@ -825,9 +826,14 @@ public final class TypeAttributor {
             typeIntegerLiteral(n.asIntegerLiteralExpr());
         } else if (n.isLongLiteralExpr()) {
             final String value = n.asLongLiteralExpr().getValue();
+            final String literal = value.substring(0, value.length() - 1);
             try {
-                QueryLanguageParser.integerLiteralRadix(value.substring(0, value.length() - 1));
-                n.setData(TYPE, long.class);
+                if (isLongMinValue(literal, QueryLanguageParser.integerLiteralRadix(literal))) {
+                    n.setData(FAILURE, new IllegalArgumentException("Long literal " + value
+                            + ": Long.MIN_VALUE is NULL_LONG, which reads as null; use NULL_LONG or null"));
+                } else {
+                    n.setData(TYPE, long.class);
+                }
             } catch (RuntimeException e) {
                 n.setData(FAILURE, e);
             }
@@ -883,6 +889,13 @@ public final class TypeAttributor {
         } else {
             n.setData(TYPE, binding.type());
         }
+    }
+
+    // Whether a long literal's digits are 2^63: Long.MIN_VALUE in hexadecimal or binary, and in decimal, where only
+    // negation makes it legal.
+    private static boolean isLongMinValue(final String literal, final int radix) {
+        final String digits = (radix == 10 ? literal : literal.substring(2)).replace("_", "");
+        return new BigInteger(digits, radix).equals(BigInteger.ONE.shiftLeft(63));
     }
 
     // An int literal too large for an int is a long.

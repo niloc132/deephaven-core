@@ -7,7 +7,6 @@ import io.deephaven.engine.context.QueryScope;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.util.TableTools;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -149,10 +148,7 @@ public class FormulaOperatorSemanticsTest extends FormulaBackendTestBase {
         }
     }
 
-    // Every spelling of Long.MIN_VALUE is NULL_LONG, so the parser must reject it and say so. Fails until step 4: today
-    // the decimal form is a javac error and the hex and binary forms are accepted.
-    // TODO BEFORE MERGE: enable once the parser rejects these.
-    @Ignore("parser does not reject Long.MIN_VALUE literals yet")
+    // Every spelling of Long.MIN_VALUE is NULL_LONG, so the parser rejects it and says what to write instead.
     @Test
     public void longMinValueLiteralsRejectedNamingNullLong() {
         final Table source = TableTools.emptyTable(1);
@@ -160,7 +156,7 @@ public class FormulaOperatorSemanticsTest extends FormulaBackendTestBase {
         for (final String literal : List.of("-9223372036854775808L", "0x8000000000000000L",
                 "0b1000000000000000000000000000000000000000000000000000000000000000L")) {
             try {
-                assertFormulaAndFilterThrow(source, literal, RuntimeException.class, "NULL_LONG");
+                assertFormulaAndFilterThrow(source, literal, Exception.class, "use NULL_LONG or null");
             } catch (final AssertionError e) {
                 failures.add(e.getMessage());
             }
