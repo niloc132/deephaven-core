@@ -112,10 +112,7 @@ public class FormulaOperatorSemanticsTest extends FormulaBackendTestBase {
         assertForms(forms("-$NI").subList(0, 2), int.class, null);
     }
 
-    // Fails until the parser handles a boxed operand of unary minus: today it hits an internal assertion
-    // ("asserted ret.equals(result)") for Integer, Long and Double params and boxed casts. 0 - x works.
-    // TODO BEFORE MERGE: enable once the parser is fixed, upstream or in step 4.
-    @Ignore("parser asserts on a boxed operand of unary minus")
+    // Unary minus takes a boxed operand as its primitive, and a null box reads as null.
     @Test
     public void unaryMinusOnBoxedOperand() {
         assertForms(List.of("-a", "-(a)", "-(Integer) 7"), int.class, -7);
