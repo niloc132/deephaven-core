@@ -798,7 +798,6 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
             if (scopeClass != null) {
                 ret = findNestedClass(scopeClass, className);
                 if (ret != null) {
-                    n.setData(JavaSourcePrinter.PRINT_WITHOUT_TYPE_ARGUMENTS, Boolean.TRUE);
                     return ret;
                 }
             }

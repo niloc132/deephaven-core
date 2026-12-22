@@ -6,7 +6,6 @@ package io.deephaven.engine.table.impl.lang.javac;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.ArrayCreationLevel;
-import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
@@ -39,11 +38,6 @@ import com.github.javaparser.ast.visitor.VoidVisitorWithDefaults;
  * templates embed. Handles only the node types that can remain after the rewrite, and throws on any other.
  */
 public final class JavaSourcePrinter extends VoidVisitorWithDefaults<StringBuilder> {
-
-    /**
-     * Marks a class type the parser resolved as a nested class of its scope; it prints without its type arguments.
-     */
-    public static final DataKey<Boolean> PRINT_WITHOUT_TYPE_ARGUMENTS = new DataKey<>() {};
 
     private static final JavaSourcePrinter INSTANCE = new JavaSourcePrinter();
 
@@ -91,13 +85,6 @@ public final class JavaSourcePrinter extends VoidVisitorWithDefaults<StringBuild
 
     @Override
     public void visit(final ClassOrInterfaceType n, final StringBuilder out) {
-        // TODO: print the type arguments here too, so `new java.util.AbstractMap.SimpleEntry<String, Integer>(...)`
-        // is not compiled as a raw type (FormulaNestedTypeTest). Kept byte-for-byte with the parser's printer for now.
-        if (n.containsData(PRINT_WITHOUT_TYPE_ARGUMENTS)) {
-            n.getScope().orElseThrow().accept(this, out);
-            out.append('.').append(n.getNameAsString());
-            return;
-        }
         out.append(n);
     }
 

@@ -5,8 +5,12 @@ package io.deephaven.engine.table.impl.select;
 
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.util.TableTools;
-import org.junit.Ignore;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
 
 /**
  * Pins that a nested class created with {@code new} keeps the type arguments the user wrote, with or without the
@@ -18,13 +22,23 @@ public class FormulaNestedTypeTest extends FormulaBackendTestBase {
         return TableTools.emptyTable(1);
     }
 
-    // TODO BEFORE MERGE: enable once JavaSourcePrinter prints the type arguments of a nested class.
-    @Ignore("the parser prints a nested class created with type arguments as a raw type")
     @Test
     public void nestedClassWithTypeArguments() {
-        assertFormulaAndFilter(source(), "new java.util.AbstractMap.SimpleEntry<String, Integer>(`a`, 1).getKey()",
-                "a");
-        assertFormulaAndFilter(source(), "new java.util.AbstractMap.SimpleEntry<>(`a`, 1).getKey()", "a");
-        assertFormulaAndFilter(source(), "new java.util.AbstractMap.SimpleEntry(`a`, 1).getKey()", "a");
+        final List<String> failures = new ArrayList<>();
+        for (final String formula : List.of(
+                "new java.util.AbstractMap.SimpleEntry<String, Integer>(`a`, 1).getKey()",
+                "new java.util.AbstractMap.SimpleEntry<>(`a`, 1).getKey()",
+                "new java.util.AbstractMap.SimpleEntry(`a`, 1).getKey()")) {
+            try {
+                assertFormulaAndFilter(source(), formula, "a");
+            } catch (final AssertionError | RuntimeException e) {
+                Throwable root = e;
+                while (root.getCause() != null) {
+                    root = root.getCause();
+                }
+                failures.add(formula + "\n    " + e.getMessage() + "\n    root: " + root);
+            }
+        }
+        assertEquals(String.join("\n", failures), List.of(), failures);
     }
 }
