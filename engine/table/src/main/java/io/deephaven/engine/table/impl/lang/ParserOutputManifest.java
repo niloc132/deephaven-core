@@ -23,7 +23,8 @@ import java.util.stream.Collectors;
  * show the refactor leaves output unchanged. Off unless the {@code DH_PARSER_MANIFEST_DIR} environment variable names a
  * directory; each JVM then writes one file there. A line is: context hash, output hash, expression, all tab-separated.
  * The context covers the variables, their types and type arguments, the imports and the query-scope value types; the
- * output is the printed source and the result type, or the exception thrown.
+ * output is the printed source and the result type, or the exception thrown. With {@code DH_PROBE_MANIFEST_TEXT} also
+ * set, each JVM writes the expression and its output in full to a {@code text-<pid>.tsv} file beside it.
  */
 final class ParserOutputManifest {
 
@@ -61,6 +62,17 @@ final class ParserOutputManifest {
                         e -> e.getValue() == null ? "null" : e.getValue().getClass().getName()))));
         context.append("\ncolumns=").append(sortedNames(columnVariables.stream()));
         write(hash(context.toString()) + '\t' + hash(output) + '\t' + escape(expression));
+        if (System.getenv("DH_PROBE_MANIFEST_TEXT") != null) {
+            synchronized (ParserOutputManifest.class) {
+                try {
+                    Files.writeString(Path.of(DIR).resolve("text-" + ProcessHandle.current().pid() + ".tsv"),
+                            escape(expression) + '\t' + escape(output) + '\n', StandardCharsets.UTF_8,
+                            StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
     }
 
     /**
