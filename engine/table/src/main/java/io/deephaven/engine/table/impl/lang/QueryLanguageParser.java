@@ -16,6 +16,7 @@ import io.deephaven.engine.table.impl.lang.pass.ClassLookup;
 import io.deephaven.engine.table.impl.lang.pass.NameResolver;
 import io.deephaven.engine.table.impl.lang.pass.MethodInvocationCollector;
 import io.deephaven.engine.table.impl.lang.pass.OperatorLowering;
+import io.deephaven.engine.table.impl.lang.pass.PreparseScanner;
 import io.deephaven.engine.table.impl.lang.pass.ShiftedColumnRewriter;
 import io.deephaven.engine.table.impl.lang.pass.OverloadResolver;
 import io.deephaven.engine.table.impl.lang.pass.PythonCallPass;
@@ -93,7 +94,6 @@ public final class QueryLanguageParser {
      * @param variableTypeArguments A map of the names of scope variables to their type arguments
      * @param queryScopeVariables A map of the names of query scope variables to their values
      * @param columnVariables A set of column variable names
-     * @param timeConversionResult The result of converting time literals in the expression
      * @throws QueryLanguageParseException If any exception or error is encountered
      */
     public QueryLanguageParser(
@@ -104,8 +104,7 @@ public final class QueryLanguageParser {
             @NotNull Map<String, Class<?>> variables,
             @NotNull Map<String, Class<?>[]> variableTypeArguments,
             @Nullable Map<String, Object> queryScopeVariables,
-            @Nullable Set<String> columnVariables,
-            @Nullable TimeLiteralReplacedExpression timeConversionResult) throws QueryLanguageParseException {
+            @Nullable Set<String> columnVariables) throws QueryLanguageParseException {
         this(
                 expression,
                 packageImports,
@@ -116,8 +115,7 @@ public final class QueryLanguageParser {
                 queryScopeVariables,
                 columnVariables,
                 false,
-                PyCallableWrapperJpyImpl.class.getName(),
-                timeConversionResult);
+                PyCallableWrapperJpyImpl.class.getName());
     }
 
     /**
@@ -145,7 +143,7 @@ public final class QueryLanguageParser {
             Map<String, Class<?>> variables,
             Map<String, Class<?>[]> variableTypeArguments) throws QueryLanguageParseException {
         this(expression, packageImports, classImports, staticImports, variables,
-                variableTypeArguments, null, null, null);
+                variableTypeArguments, null, null);
     }
 
     /**
@@ -166,7 +164,6 @@ public final class QueryLanguageParser {
      * @param columnVariables A set of column variable names
      * @param verifyIdempotence If true, the parser will verify that the result expression will not mutate when parsed
      * @param pyCallableWrapperImplName The name of the PyCallableWrapper implementation to use
-     * @param timeConversionResult The result of converting time literals in the expression
      * @throws QueryLanguageParseException If any exception or error is encountered
      */
     @VisibleForTesting
@@ -180,11 +177,9 @@ public final class QueryLanguageParser {
             @Nullable final Map<String, Object> queryScopeVariables,
             @Nullable final Set<String> columnVariables,
             final boolean verifyIdempotence,
-            @NotNull final String pyCallableWrapperImplName,
-            @Nullable final TimeLiteralReplacedExpression timeConversionResult) throws QueryLanguageParseException {
+            @NotNull final String pyCallableWrapperImplName) throws QueryLanguageParseException {
         this(expression, packageImports, classImports, staticImports, variables, variableTypeArguments,
-                queryScopeVariables, columnVariables, verifyIdempotence, true, pyCallableWrapperImplName,
-                timeConversionResult);
+                queryScopeVariables, columnVariables, verifyIdempotence, true, pyCallableWrapperImplName);
     }
 
     /**
@@ -203,12 +198,20 @@ public final class QueryLanguageParser {
             @Nullable final Set<String> columnVariables,
             final boolean verifyIdempotence,
             final boolean unboxArguments,
-            @NotNull final String pyCallableWrapperImplName,
-            @Nullable final TimeLiteralReplacedExpression timeConversionResult) throws QueryLanguageParseException {
+            @NotNull final String pyCallableWrapperImplName) throws QueryLanguageParseException {
         this.packageImports = Set.copyOf(Require.neqNull(packageImports, "packageImports"));
         this.classImports = Set.copyOf(Require.neqNull(classImports, "classImports"));
         this.staticImports = Set.copyOf(Require.neqNull(staticImports, "staticImports"));
-        this.variables = Require.neqNull(variables, "variables");
+        // time literals, backticks and single equals, before JavaParser
+        final TimeLiteralReplacedExpression preparsed = PreparseScanner.preparse(expression);
+        Require.neqNull(variables, "variables");
+        if (preparsed.getNewVariables().isEmpty()) {
+            this.variables = variables;
+        } else {
+            // the time-literal variables come last, as FormulaAnalyzer added them
+            this.variables = new HashMap<>(variables);
+            this.variables.putAll(preparsed.getNewVariables());
+        }
         this.variableTypeArguments = Require.neqNull(variableTypeArguments, "variableTypeArguments");
         this.queryScopeVariables = queryScopeVariables == null ? new HashMap<>() : queryScopeVariables;
         this.columnVariables = columnVariables == null ? Collections.emptySet() : columnVariables;
@@ -224,17 +227,13 @@ public final class QueryLanguageParser {
         final String inputExpression = expression;
         boolean manifestRecorded = false;
 
-        // Convert backticks *before* converting single equals!
-        // Backticks must be converted first in order to properly identify single-equals signs within
-        // String and char literals, which should *not* be converted.
-        expression = convertBackticks(expression);
-        expression = convertSingleEquals(expression);
+        expression = preparsed.getConvertedFormula();
 
         try {
             final Expression expr = JavaExpressionParser.parseExpression(expression);
             final boolean isConstantValueExpression = JavaExpressionParser.isConstantValueExpression(expr);
             final Pair<String, Set<ShiftedColumnDefinition>> shiftedColumnDefinitions =
-                    ShiftedColumnRewriter.rewrite(expression, expr);
+                    ShiftedColumnRewriter.rewrite(expression, expr, preparsed.getLiterals());
 
             WrapperNode wrapperNode = new WrapperNode(expr);
             expr.setParentNode(wrapperNode);
@@ -326,9 +325,9 @@ public final class QueryLanguageParser {
                 try {
                     // make sure the parser has no problem reparsing its own output and makes no changes to it.
                     final QueryLanguageParser validationQueryLanguageParser = new QueryLanguageParser(
-                            printedSource, packageImports, classImports, staticImports, variables,
+                            printedSource, packageImports, classImports, staticImports, this.variables,
                             variableTypeArguments, queryScopeVariables, columnVariables, false, false,
-                            pyCallableWrapperImplName, timeConversionResult);
+                            pyCallableWrapperImplName);
 
                     final String reparsedSource = validationQueryLanguageParser.result.source;
                     Assert.equals(
@@ -346,7 +345,7 @@ public final class QueryLanguageParser {
             }
 
             result = new Result(type, printedSource, variablesUsed, this.queryScopeVariables,
-                    isConstantValueExpression, shiftedColumnDefinitions, timeConversionResult,
+                    isConstantValueExpression, shiftedColumnDefinitions, preparsed,
                     formulaMethodInvocations);
         } catch (Throwable e) {
             if (unboxArguments && !manifestRecorded && ParserOutputManifest.enabled()) {
@@ -405,98 +404,6 @@ public final class QueryLanguageParser {
      */
     public Result getResult() {
         return result;
-    }
-
-    /**
-     * Convert single equals signs (the assignment operator) to double-equals signs (equality operator). The parser will
-     * then replace the equality operator with an appropriate equality-checking methods. Assignments are not supported.
-     * <p>
-     * This method does not have any special handling for backticks; accordingly this method should be run <b>after</b>
-     * {@link #convertBackticks(String)}.
-     *
-     * @param expression The expression to convert
-     * @return The expression, with unescaped single-equals signs converted to the equality operator (double-equals)
-     */
-    public static String convertSingleEquals(String expression) {
-        final int len = expression.length();
-        boolean isInChar = false; // whether we are currently inside a char literal
-        boolean isInStr = false; // whether we are currently inside a String literal
-        boolean nextCharEscaped = false; // whether the next char is escaped.
-        StringBuilder ret = new StringBuilder(len * 2);
-        for (int i = 0; i < len; i++) {
-            char c = expression.charAt(i);
-            char cBefore = i == 0 ? 0 : expression.charAt(i - 1);
-            char cAfter = i == len - 1 ? 0 : expression.charAt(i + 1);
-
-            if (nextCharEscaped) {
-                nextCharEscaped = false;
-            } else {
-                if (!isInChar && c == '"') {
-                    isInStr = !isInStr;
-
-                } else if (!isInStr && c == '\'') {
-                    isInChar = !isInChar;
-
-                } else if ((isInStr || isInChar) && c == '\\') {
-                    nextCharEscaped = true;
-                }
-            }
-
-            ret.append(c);
-
-            if (c == '=' && cBefore != '=' && cBefore != '<' && cBefore != '>' && cBefore != '!' && cAfter != '='
-                    && !isInChar && !isInStr) {
-                ret.append('=');
-            }
-        }
-        return ret.toString();
-    }
-
-    /**
-     * Convert backticks into double-quote characters, unless the backticks are already enclosed in double-quotes.
-     * <p>
-     * Also, within backticks, double-quotes are automatically re-escaped. For example, in the following string "`This
-     * expression uses \"double quotes\"!`" The string will be converted to: "\"This expression uses \\\"double
-     * quotes\\\"!\""
-     *
-     * @param expression The expression to convert
-     * @return The expression, with backticks and double-quotes appropriately converted and escaped
-     */
-    public static String convertBackticks(String expression) {
-        int len = expression.length();
-        StringBuilder ret = new StringBuilder(len);
-
-        boolean isInQuotes = false;
-        boolean isInChar = false;
-        boolean isInBackticks = false;
-        boolean nextCharEscaped = false;
-
-        for (int i = 0; i < len; i++) {
-            char c = expression.charAt(i);
-
-            if (nextCharEscaped) {
-                ret.append(c);
-                nextCharEscaped = false;
-            } else {
-                if (c == '`' && !isInQuotes && !isInChar) {
-                    isInBackticks = !isInBackticks;
-                    ret.append('"');
-                } else {
-                    if (c == '"' && !isInChar) {
-                        if (isInBackticks)
-                            ret.append('\\'); // Escape the quotes
-                        else
-                            isInQuotes = !isInQuotes;
-                    } else if (c == '\'' && !isInBackticks && !isInQuotes) {
-                        isInChar = !isInChar;
-                    } else if ((isInQuotes || isInBackticks || isInChar) && c == '\\') {
-                        nextCharEscaped = true;
-                    }
-                    ret.append(c);
-                }
-            }
-        }
-        return ret.toString();
     }
 
     @InternalUseOnly
@@ -811,6 +718,7 @@ public final class QueryLanguageParser {
             return shiftedColumnDefinitions;
         }
 
+        /** The formula's preparse: its time-literal variables and their declarations. */
         public TimeLiteralReplacedExpression getTimeConversionResult() {
             return timeConversionResult;
         }

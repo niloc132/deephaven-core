@@ -44,10 +44,17 @@ public final class ShiftedColumnRewriter {
     }
 
     /**
-     * The formula {@code text}, which parsed to {@code parsed}, with each shifted read replaced by its column's name,
-     * and the shifts in order of first appearance; null when it has none.
+     * The formula {@code text}, which parsed to {@code parsed}, with each shifted read replaced by its column's name
+     * and each time-literal variable by its literal, and the shifts in order of first appearance; null when it has no
+     * shifts.
+     *
+     * @param literals the time-literal variables' literals, by name
+     *        ({@link io.deephaven.time.TimeLiteralReplacedExpression#getLiterals()})
      */
-    public static Pair<String, Set<ShiftedColumnDefinition>> rewrite(final String text, final Expression parsed) {
+    // TODO: the literals go back as text only because select and where compile the rewritten formula from a string; a
+    // single parse against the shifted columns would need neither (DH-24517).
+    public static Pair<String, Set<ShiftedColumnDefinition>> rewrite(final String text, final Expression parsed,
+            final Map<String, String> literals) {
         final Set<ShiftedColumnDefinition> shifts = new LinkedHashSet<>();
         final Map<JavaToken, Replacement> byFirstToken = new IdentityHashMap<>();
         for (final ArrayAccessExpr access : parsed.findAll(ArrayAccessExpr.class)) {
@@ -78,7 +85,7 @@ public final class ShiftedColumnRewriter {
                     last = last.getNextToken().orElseThrow();
                 }
             } else {
-                rewritten.append(token.getText());
+                rewritten.append(literals.getOrDefault(token.getText(), token.getText()));
             }
             read.append(last.getText());
             token = last.getNextToken().orElse(null);

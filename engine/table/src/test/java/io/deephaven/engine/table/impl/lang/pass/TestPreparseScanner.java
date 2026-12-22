@@ -1,8 +1,9 @@
 //
 // Copyright (c) 2016-2026 Deephaven Data Labs and Patent Pending
 //
-package io.deephaven.time;
+package io.deephaven.engine.table.impl.lang.pass;
 
+import io.deephaven.time.TimeLiteralReplacedExpression;
 import org.junit.Test;
 
 import java.time.*;
@@ -10,15 +11,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.*;
 
-public class TestTimeLiteralReplacedExpression {
+public class TestPreparseScanner {
 
     @Test
-    public void testConvertExpressionDateTime() throws Exception {
-        final TimeLiteralReplacedExpression tlre =
-                TimeLiteralReplacedExpression.convertExpression("'2010-01-01T12:34:56.891 NY'");
+    public void testConvertExpressionDateTime() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'2010-01-01T12:34:56.891 NY'");
         assertEquals("_instant0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -31,8 +32,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionLocalDate() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'2010-01-01'");
+    public void testConvertExpressionLocalDate() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'2010-01-01'");
         assertEquals("_localDate0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -45,8 +46,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionTime() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'PT12:00'");
+    public void testConvertExpressionTime() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'PT12:00'");
         assertEquals("_duration0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -59,8 +60,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionPeriod() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'P1Y'");
+    public void testConvertExpressionPeriod() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'P1Y'");
         assertEquals("_period0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -72,8 +73,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionDuration() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'PT1H'");
+    public void testConvertExpressionDuration() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'PT1H'");
         assertEquals("_duration0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -85,8 +86,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionLocalTime() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'12:00'");
+    public void testConvertExpressionLocalTime() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'12:00'");
         assertEquals("_localTime0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -99,8 +100,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionTimeZone() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'America/Denver'");
+    public void testConvertExpressionTimeZone() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'America/Denver'");
         assertEquals("_timeZone0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -113,8 +114,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionTimeZone2() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'NY'");
+    public void testConvertExpressionTimeZone2() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'NY'");
         assertEquals("_timeZone0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -127,8 +128,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionCharLiteral() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("'g'");
+    public void testConvertExpressionCharLiteral() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'g'");
         assertEquals("'g'", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -139,16 +140,14 @@ public class TestTimeLiteralReplacedExpression {
 
     @Test
     public void testConvertExpressionUnknownThrows() {
-        final Exception e =
-                assertThrows(Exception.class, () -> TimeLiteralReplacedExpression.convertExpression("'gg'"));
+        final Exception e = assertThrows(IllegalArgumentException.class, () -> PreparseScanner.preparse("'gg'"));
         assertEquals("Cannot parse literal as a datetime, date, time, duration, period, or timezone: gg",
                 e.getMessage());
     }
 
     @Test
-    public void testConvertExpressionTimeAddition() throws Exception {
-        final TimeLiteralReplacedExpression tlre =
-                TimeLiteralReplacedExpression.convertExpression("'PT12:00' + 'PT04:21'");
+    public void testConvertExpressionTimeAddition() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'PT12:00' + 'PT04:21'");
         assertEquals("_duration0 + _duration1", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -163,9 +162,8 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testConvertExpressionTimeAddition2() throws Exception {
-        final TimeLiteralReplacedExpression tlre =
-                TimeLiteralReplacedExpression.convertExpression("'PT12:00' + 'PT4H'");
+    public void testConvertExpressionTimeAddition2() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("'PT12:00' + 'PT4H'");
         assertEquals("_duration0 + _duration1", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
@@ -179,36 +177,37 @@ public class TestTimeLiteralReplacedExpression {
                 tlre.getInstanceVariablesString());
     }
 
+    // Each time-literal variable's literal, as written, for printing a formula back.
     @Test
-    public void testQuotedTimeLiteralsInsideStringLiteralUnchanged() throws Exception {
-        final List<String> changed = new ArrayList<>();
-        for (final String expression : new String[] {
-                "`wait 'PT1s' please`",
-                "`on '2024-01-02' ok`",
-                "`at '12:00' or 'NY'`",
-                "\"wait 'PT1s' please\"",
-                "\"say \\\"'PT1s'\\\" now\"",
-        }) {
-            final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression(expression);
-            if (!expression.equals(tlre.getConvertedFormula()) || !tlre.getNewVariables().isEmpty()) {
-                changed.add(expression + " -> " + tlre.getConvertedFormula());
-            }
-        }
-        assertEquals("string literals changed by conversion", Collections.emptyList(), changed);
+    public void testLiteralsByName() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("T + 'PT1s' > '2024-01-02T00:00 NY'");
+        assertEquals(Map.of("_duration0", "'PT1s'", "_instant0", "'2024-01-02T00:00 NY'"), tlre.getLiterals());
+        assertEquals(Map.of(), PreparseScanner.preparse("'g' + `PT1s`").getLiterals());
+    }
+
+    // A backtick string becomes a double-quoted one; time literals inside either string are left alone.
+    @Test
+    public void testQuotedTimeLiteralsInsideStringLiteralUnchanged() {
+        assertConversions("string literals changed by conversion", new String[][] {
+                {"`wait 'PT1s' please`", "\"wait 'PT1s' please\""},
+                {"`on '2024-01-02' ok`", "\"on '2024-01-02' ok\""},
+                {"`at '12:00' or 'NY'`", "\"at '12:00' or 'NY'\""},
+                {"\"wait 'PT1s' please\"", "\"wait 'PT1s' please\""},
+                {"\"say \\\"'PT1s'\\\" now\"", "\"say \\\"'PT1s'\\\" now\""},
+        });
     }
 
     @Test
-    public void testNonTimeQuotesInsideStringLiteralDoNotThrow() throws Exception {
-        final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression("`it's Bob's`");
-        assertEquals("`it's Bob's`", tlre.getConvertedFormula());
+    public void testNonTimeQuotesInsideStringLiteralDoNotThrow() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("`it's Bob's`");
+        assertEquals("\"it's Bob's\"", tlre.getConvertedFormula());
         assertEquals(new HashMap<>(), tlre.getNewVariables());
     }
 
     @Test
-    public void testTimeLiteralOutsideStringLiteralStillReplaced() throws Exception {
-        final TimeLiteralReplacedExpression tlre =
-                TimeLiteralReplacedExpression.convertExpression("S.contains(`'PT1s'`) && T > 'PT1s'");
-        assertEquals("S.contains(`'PT1s'`) && T > _duration0", tlre.getConvertedFormula());
+    public void testTimeLiteralOutsideStringLiteralStillReplaced() {
+        final TimeLiteralReplacedExpression tlre = PreparseScanner.preparse("S.contains(`'PT1s'`) && T > 'PT1s'");
+        assertEquals("S.contains(\"'PT1s'\") && T > _duration0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
         newVars.put("_duration0", Duration.class);
@@ -216,10 +215,10 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testOddApostropheInStringLiteralThenTimeLiteral() throws Exception {
+    public void testOddApostropheInStringLiteralThenTimeLiteral() {
         final TimeLiteralReplacedExpression tlre =
-                TimeLiteralReplacedExpression.convertExpression("S.startsWith(`it's`) && T > '2024-01-02'");
-        assertEquals("S.startsWith(`it's`) && T > _localDate0", tlre.getConvertedFormula());
+                PreparseScanner.preparse("S.startsWith(`it's`) && T > '2024-01-02'");
+        assertEquals("S.startsWith(\"it's\") && T > _localDate0", tlre.getConvertedFormula());
 
         final HashMap<String, Class<?>> newVars = new HashMap<>();
         newVars.put("_localDate0", LocalDate.class);
@@ -227,46 +226,58 @@ public class TestTimeLiteralReplacedExpression {
     }
 
     @Test
-    public void testBacktickInsideOtherLiteralDoesNotOpenString() throws Exception {
-        assertEquals("\"a`b\" + _duration0",
-                TimeLiteralReplacedExpression.convertExpression("\"a`b\" + 'PT1s'").getConvertedFormula());
-        assertEquals("c == '`' && T > _duration0",
-                TimeLiteralReplacedExpression.convertExpression("c == '`' && T > 'PT1s'").getConvertedFormula());
+    public void testBacktickInsideOtherLiteralDoesNotOpenString() {
+        assertConversions("backtick inside a literal opened a string", new String[][] {
+                {"\"a`b\" + 'PT1s'", "\"a`b\" + _duration0"},
+                {"c == '`' && T > 'PT1s'", "c == '`' && T > _duration0"},
+        });
+    }
+
+    // A double quote inside a backtick string is escaped, as is any character after a backslash.
+    @Test
+    public void testBacktickStringEscapes() {
+        assertConversions("backtick string escapes", new String[][] {
+                {"`say \"hi\"`", "\"say \\\"hi\\\"\""},
+                {"`a\\`b`", "\"a\\`b\""},
+                {"`a\\\\`", "\"a\\\\\""},
+        });
+    }
+
+    // A single = in code becomes ==; other operators that contain = and any = in a literal or comment are left alone.
+    @Test
+    public void testSingleEquals() {
+        assertConversions("single equals", new String[][] {
+                {"A = 1", "A == 1"},
+                {"A=1", "A==1"},
+                {"A == 1", "A == 1"},
+                {"A != 1 && A <= 2 && A >= 0", "A != 1 && A <= 2 && A >= 0"},
+                {"`a=b` + \"c=d\" + '='", "\"a=b\" + \"c=d\" + '='"},
+                {"/* a = b */ A = 1", "/* a = b */ A == 1"},
+        });
     }
 
     @Test
     public void testEscapedCharLiteralsUnchanged() {
-        final List<String> changed = new ArrayList<>();
-        for (final String expression : new String[] {
-                "c == '\\n'",
-                "c == '\\t'",
-                "c == '\\\\'",
-                "c == '\\''",
-                "c == '\\\"'",
-                "c == '\\u0041'",
-        }) {
-            try {
-                final TimeLiteralReplacedExpression tlre = TimeLiteralReplacedExpression.convertExpression(expression);
-                if (!expression.equals(tlre.getConvertedFormula()) || !tlre.getNewVariables().isEmpty()) {
-                    changed.add(expression + " -> " + tlre.getConvertedFormula());
-                }
-            } catch (Exception e) {
-                changed.add(expression + " -> " + e.getMessage());
-            }
-        }
-        assertEquals("char literals changed by conversion", Collections.emptyList(), changed);
+        assertConversions("char literals changed by conversion", new String[][] {
+                {"c == '\\n'", "c == '\\n'"},
+                {"c == '\\t'", "c == '\\t'"},
+                {"c == '\\\\'", "c == '\\\\'"},
+                {"c == '\\''", "c == '\\''"},
+                {"c == '\\\"'", "c == '\\\"'"},
+                {"c == '\\u0041'", "c == '\\u0041'"},
+        });
     }
 
     @Test
-    public void testEscapedQuoteCharLiteralThenTimeLiteral() throws Exception {
+    public void testEscapedQuoteCharLiteralThenTimeLiteral() {
         assertEquals("c == '\\'' && T > _duration0",
-                TimeLiteralReplacedExpression.convertExpression("c == '\\'' && T > 'PT1s'").getConvertedFormula());
+                PreparseScanner.preparse("c == '\\'' && T > 'PT1s'").getConvertedFormula());
     }
 
     @Test
-    public void testEscapedQuoteCharLiteralThenStringLiteral() throws Exception {
-        assertEquals("c == '\\'' && S == `it's`",
-                TimeLiteralReplacedExpression.convertExpression("c == '\\'' && S == `it's`").getConvertedFormula());
+    public void testEscapedQuoteCharLiteralThenStringLiteral() {
+        assertEquals("c == '\\'' && S == \"it's\"",
+                PreparseScanner.preparse("c == '\\'' && S == `it's`").getConvertedFormula());
     }
 
     @Test
@@ -279,6 +290,9 @@ public class TestTimeLiteralReplacedExpression {
                 {"1 // Bob's 'x'", "1 // Bob's 'x'"},
                 {"1 // 'PT1s'", "1 // 'PT1s'"},
                 {"'PT1s' // it's", "_duration0 // it's"},
+                {"/* \" */ `abc`", "/* \" */ \"abc\""},
+                {"/* \" */ \"a=b\"", "/* \" */ \"a=b\""},
+                {"/* ` */ 1 = 1", "/* ` */ 1 == 1"},
         });
     }
 
@@ -292,24 +306,24 @@ public class TestTimeLiteralReplacedExpression {
         });
     }
 
+    // An unterminated literal or comment runs to the end; an unterminated backtick string still opens with ".
     @Test
     public void testUnterminatedLiteralOrCommentCopiedUnchanged() {
         assertConversions("unterminated text changed", new String[][] {
                 {"\"abc 'PT1s'", "\"abc 'PT1s'"},
-                {"`abc 'PT1s'", "`abc 'PT1s'"},
+                {"`abc 'PT1s'", "\"abc 'PT1s'"},
                 {"'PT1s' + '", "_duration0 + '"},
                 {"1 /* it's 'PT1s'", "1 /* it's 'PT1s'"},
         });
     }
 
     @Test
-    public void testCommentMarkersInsideLiteralsAreNotComments() throws Exception {
-        assertEquals("`/*` + _duration0 + `*/`",
-                TimeLiteralReplacedExpression.convertExpression("`/*` + 'PT1s' + `*/`").getConvertedFormula());
-        assertEquals("\"//\" + _duration0",
-                TimeLiteralReplacedExpression.convertExpression("\"//\" + 'PT1s'").getConvertedFormula());
-        assertEquals("'/' + _duration0",
-                TimeLiteralReplacedExpression.convertExpression("'/' + 'PT1s'").getConvertedFormula());
+    public void testCommentMarkersInsideLiteralsAreNotComments() {
+        assertConversions("comment marker inside a literal opened a comment", new String[][] {
+                {"`/*` + 'PT1s' + `*/`", "\"/*\" + _duration0 + \"*/\""},
+                {"\"//\" + 'PT1s'", "\"//\" + _duration0"},
+                {"'/' + 'PT1s'", "'/' + _duration0"},
+        });
     }
 
     // Converts each case's input and fails listing every mismatch, with line terminators shown as \r and \n.
@@ -317,11 +331,11 @@ public class TestTimeLiteralReplacedExpression {
         final List<String> wrong = new ArrayList<>();
         for (final String[] c : cases) {
             try {
-                final String converted = TimeLiteralReplacedExpression.convertExpression(c[0]).getConvertedFormula();
+                final String converted = PreparseScanner.preparse(c[0]).getConvertedFormula();
                 if (!c[1].equals(converted)) {
                     wrong.add(visible(c[0]) + " -> " + visible(converted));
                 }
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
                 wrong.add(visible(c[0]) + " -> " + visible(e.getMessage()));
             }
         }

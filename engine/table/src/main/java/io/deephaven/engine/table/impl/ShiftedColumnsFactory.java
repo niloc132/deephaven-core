@@ -10,7 +10,7 @@ import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.filter.ExtractShiftedColumnDefinitions;
 import io.deephaven.engine.table.impl.filter.TransformToFinalFormula;
 import io.deephaven.engine.table.impl.lang.JavaExpressionParser;
-import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
+import io.deephaven.engine.table.impl.lang.pass.PreparseScanner;
 import io.deephaven.engine.table.impl.lang.pass.ShiftedColumnRewriter;
 import io.deephaven.engine.table.impl.perf.QueryPerformanceRecorder;
 import io.deephaven.engine.table.impl.select.ConjunctiveFilter;
@@ -18,6 +18,7 @@ import io.deephaven.engine.table.impl.select.FormulaColumn;
 import io.deephaven.engine.table.impl.select.ShiftedColumnDefinition;
 import io.deephaven.engine.table.impl.select.WhereFilter;
 import io.deephaven.engine.table.impl.select.analyzers.SelectAndViewAnalyzer;
+import io.deephaven.time.TimeLiteralReplacedExpression;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.List;
@@ -35,16 +36,13 @@ public class ShiftedColumnsFactory {
      * @param formula to convert
      * @return the formula, after converting backticks and single equals, with the shifted column names
      */
-    public static String convertToShiftedFormula(@NotNull String formula) {
-        // Convert backticks *before* converting single equals!
-        // Backticks must be converted first in order to properly identify single-equals signs within
-        // String and char literals, which should *not* be converted.
-        formula = QueryLanguageParser.convertBackticks(formula);
-        formula = QueryLanguageParser.convertSingleEquals(formula);
-
-        final Expression expression = JavaExpressionParser.parseExpression(formula);
-        final Pair<String, Set<ShiftedColumnDefinition>> shifted = ShiftedColumnRewriter.rewrite(formula, expression);
-        return shifted == null ? formula : shifted.getFirst();
+    public static String convertToShiftedFormula(@NotNull final String formula) {
+        final TimeLiteralReplacedExpression preparsed = PreparseScanner.preparse(formula);
+        final String converted = preparsed.getConvertedFormula();
+        final Expression expression = JavaExpressionParser.parseExpression(converted);
+        final Pair<String, Set<ShiftedColumnDefinition>> shifted =
+                ShiftedColumnRewriter.rewrite(converted, expression, preparsed.getLiterals());
+        return shifted == null ? converted : shifted.getFirst();
     }
 
     /**

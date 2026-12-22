@@ -13,6 +13,7 @@ import io.deephaven.engine.context.*;
 import io.deephaven.engine.table.Table;
 import io.deephaven.engine.table.impl.QueryCompilerRequestProcessor;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser.QueryLanguageParseException;
+import io.deephaven.engine.table.impl.lang.pass.PreparseScanner;
 import io.deephaven.engine.testutil.ControlledUpdateGraph;
 import io.deephaven.engine.util.PropertySaver;
 import io.deephaven.engine.util.PyCallableWrapper;
@@ -542,81 +543,86 @@ public class TestQueryLanguageParser {
         check(expression, resultExpression, char.class, new String[] {});
     }
 
+    // The text the preparse gives JavaParser; these cases have no time literals.
+    private static String preparsed(final String formula) {
+        return PreparseScanner.preparse(formula).getConvertedFormula();
+    }
+
     @Test
     public void testConvertBackticks() {
         Require.equals(
-                QueryLanguageParser.convertBackticks("`hello`"),
+                preparsed("`hello`"),
                 "convertBackticks(\"`hello`\")",
                 "\"hello\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("`'`"),
+                preparsed("`'`"),
                 "convertBackticks(\"`'`\")",
                 "\"'\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("`\"`"),
+                preparsed("`\"`"),
                 "convertBackticks(\"`\\\"`\")",
                 "\"\\\"\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"`\""),
+                preparsed("\"`\""),
                 "convertBackticks(\"\\\"`\\\"\")",
                 "\"`\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("`'\\\"'`"),
+                preparsed("`'\\\"'`"),
                 "convertBackticks(\"`'\\\\\\\"'`\")",
                 "\"'\\\"'\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"`abc`\""),
+                preparsed("\"`abc`\""),
                 "convertBackticks(\"\\\"`abc`\\\"\")",
                 "\"`abc`\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"`'abc`'\""),
+                preparsed("\"`'abc`'\""),
                 "convertBackticks(\"\\\"`'abc`'\\\"\")",
                 "\"`'abc`'\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"'`\""),
+                preparsed("\"'`\""),
                 "convertBackticks(\"\\\"'`\\\"\")",
                 "\"'`\"");
 
         Require.equals(
-                QueryLanguageParser.convertBackticks("`abc ` + \"def\" + \"`hij`\" + '`' + `'`"),
+                preparsed("`abc ` + \"def\" + \"`hij`\" + '`' + `'`"),
                 "convertBackticks(\"`abc ` + \\\"def\\\" + \\\"`hij`\\\" + '`' + `'`\")",
                 "\"abc \" + \"def\" + \"`hij`\" + '`' + \"'\"");
 
         // test each type of quote, escaped and contained within itself
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"\\\"\""),
+                preparsed("\"\\\"\""),
                 "convertBackticks(\"\\\"\\\\\\\"\\\"\")",
                 "\"\\\"\"");
         Require.equals(
-                QueryLanguageParser.convertBackticks("`\\``"),
+                preparsed("`\\``"),
                 "convertBackticks(\"`\\\\``\")",
                 "\"\\`\"");
         Require.equals(
-                QueryLanguageParser.convertBackticks("'\\''"),
+                preparsed("'\\''"),
                 "convertBackticks(\"'\\\\''\")",
                 "'\\''");
 
         // test tick and double quote both escaped within a string
         Require.equals(
-                QueryLanguageParser.convertBackticks("`\"\\``"),
+                preparsed("`\"\\``"),
                 "convertBackticks(\"`\\\"\\\\``\")",
                 "\"\\\"\\`\"");
         // here ` is unescaped, since it is within "s
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"\\\"`\""),
+                preparsed("\"\\\"`\""),
                 "convertBackticks(\"\\\"\\\\\\\"`\\\"\")",
                 "\"\\\"`\"");
 
         // confirm that standard java escaping tools are sufficient to correctly escape strings for the LangParser
         Require.equals(
-                QueryLanguageParser.convertBackticks("\"" + StringEscapeUtils.escapeJava("`\"'\\") + "\""),
+                preparsed("\"" + StringEscapeUtils.escapeJava("`\"'\\") + "\""),
                 "convertBackticks(escapeJava(\"`\\\"'\\\\\"))",
                 "\"`\\\"'\\\\\"");
     }
@@ -624,42 +630,42 @@ public class TestQueryLanguageParser {
     @Test
     public void testConvertSingleEquals() {
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("a=b"),
+                preparsed("a=b"),
                 "convertSingleEquals(\"a=b\")",
                 "a==b");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("a=b=c==d=e==f"),
+                preparsed("a=b=c==d=e==f"),
                 "convertSingleEquals(\"a=b=c==d=e==f\")",
                 "a==b==c==d==e==f");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("'='"),
+                preparsed("'='"),
                 "convertSingleEquals(\"'='\")",
                 "'='");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("'='='='"),
+                preparsed("'='='='"),
                 "convertSingleEquals(\"'='='='\")",
                 "'='=='='");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("'='='='=='='"),
+                preparsed("'='='='=='='"),
                 "convertSingleEquals(\"'='='='=='='\")",
                 "'='=='='=='='");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("a='='=b"),
+                preparsed("a='='=b"),
                 "convertSingleEquals(\"a='='=b\")",
                 "a=='='==b");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("\"a=b\""),
+                preparsed("\"a=b\""),
                 "convertSingleEquals(\"a=b\")",
                 "\"a=b\"");
 
         Require.equals(
-                QueryLanguageParser.convertSingleEquals("\"a=b'\"='='"),
+                preparsed("\"a=b'\"='='"),
                 "convertSingleEquals(\"\\\"a=b'\\\"='='\")",
                 "\"a=b'\"=='='");
     }
@@ -2125,7 +2131,7 @@ public class TestQueryLanguageParser {
                     final FormulaMethodInvocations invocations = new QueryLanguageParser(c[0], packageImports,
                             classImports, staticImports, variables, variableParameterizedTypes,
                             QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
-                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            null, false, PyCallableWrapperDummyImpl.class.getName()).getResult()
                             .formulaMethodInvocations();
                     final String members = Stream.concat(
                             invocations.getUsedMethods().stream()
@@ -2230,7 +2236,7 @@ public class TestQueryLanguageParser {
                     final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
                             staticImports, variables, variableParameterizedTypes,
                             QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
-                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult();
+                            null, false, PyCallableWrapperDummyImpl.class.getName()).getResult();
                     final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
                             .map(m -> m.getDeclaringClass().getSimpleName().equals("QueryLanguageFunctionUtils")
                                     ? m.getName()
@@ -2321,7 +2327,7 @@ public class TestQueryLanguageParser {
                     final QueryLanguageParser.Result r = new QueryLanguageParser(c[0], packageImports, classImports,
                             staticImports, variables, variableParameterizedTypes,
                             QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
-                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult();
+                            null, false, PyCallableWrapperDummyImpl.class.getName()).getResult();
                     final String methods = r.formulaMethodInvocations().getUsedMethods().stream()
                             .map(m -> m.getDeclaringClass().getSimpleName() + "." + m.getName() + "("
                                     + Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName)
@@ -2398,7 +2404,7 @@ public class TestQueryLanguageParser {
                     final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
                             variables, variableParameterizedTypes,
                             QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
-                            null, true, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            null, true, PyCallableWrapperDummyImpl.class.getName()).getResult()
                             .getConvertedExpression();
                     if (!c[1].equals(actual)) {
                         mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
@@ -2596,7 +2602,7 @@ public class TestQueryLanguageParser {
                     final String actual = new QueryLanguageParser(c[0], packageImports, classImports, staticImports,
                             variables, variableParameterizedTypes,
                             QueryCompilerRequestProcessor.newFormulaImportsSupplier().get().getQueryScopeVariables(),
-                            null, false, PyCallableWrapperDummyImpl.class.getName(), null).getResult()
+                            null, false, PyCallableWrapperDummyImpl.class.getName()).getResult()
                             .getConvertedExpression();
                     if (!c[1].equals(actual)) {
                         mismatches.add(c[0] + "\n    expected " + c[1] + "\n    actual   " + actual);
@@ -4148,7 +4154,7 @@ public class TestQueryLanguageParser {
                 new QueryLanguageParser(expression, packageImports, classImports, staticImports,
                         variables, variableParameterizedTypes, possibleParams, null,
                         verifyIdempotence,
-                        PyCallableWrapperDummyImpl.class.getName(), null).getResult();
+                        PyCallableWrapperDummyImpl.class.getName()).getResult();
 
         assertEquals(resultType, result.getType());
         assertEquals(resultExpression, result.getConvertedExpression());

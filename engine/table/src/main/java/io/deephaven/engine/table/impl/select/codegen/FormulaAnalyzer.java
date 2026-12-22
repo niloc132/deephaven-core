@@ -9,7 +9,6 @@ import io.deephaven.engine.context.QueryLibrary;
 import io.deephaven.engine.table.ColumnDefinition;
 import io.deephaven.engine.table.impl.lang.QueryLanguageParser;
 import io.deephaven.engine.table.impl.select.QueryScopeParamTypeUtil;
-import io.deephaven.time.TimeLiteralReplacedExpression;
 import io.deephaven.vector.ObjectVector;
 import io.deephaven.engine.table.impl.select.DhFormulaColumn;
 import io.deephaven.engine.table.impl.select.formula.FormulaSourceDescriptor;
@@ -140,9 +139,6 @@ public class FormulaAnalyzer {
             @NotNull final Map<String, ColumnDefinition<?>> availableColumns,
             @NotNull final Map<String, String> columnRenames,
             @NotNull final Imports imports) throws Exception {
-        final TimeLiteralReplacedExpression timeConversionResult =
-                TimeLiteralReplacedExpression.convertExpression(formulaString);
-
         final Map<String, Class<?>> possibleVariables = new HashMap<>();
         possibleVariables.put("i", int.class);
         possibleVariables.put("ii", long.class);
@@ -230,15 +226,10 @@ public class FormulaAnalyzer {
             }
         }
 
-        log.debug().append("Expression (after time conversion) : ").append(timeConversionResult.getConvertedFormula())
-                .endl();
-
-        possibleVariables.putAll(timeConversionResult.getNewVariables());
-
-        return new QueryLanguageParser(timeConversionResult.getConvertedFormula(), imports.getPackageImports(),
+        // the parser adds the time literals' variables
+        return new QueryLanguageParser(formulaString, imports.getPackageImports(),
                 imports.getClassImports(), imports.getStaticImports(), possibleVariables,
-                possibleVariableParameterizedTypes, imports.getQueryScopeVariables(), columnVariables,
-                timeConversionResult).getResult();
+                possibleVariableParameterizedTypes, imports.getQueryScopeVariables(), columnVariables).getResult();
     }
 
     public static class Result {

@@ -1348,9 +1348,6 @@ public class TestFormulaArrayEvaluation {
         }
     }
 
-    // TODO BEFORE MERGE: enable once the preparse scanner gives time literals as values the shifted formula's second
-    // compile receives (DH-24517). A regression on this branch until then: the shift in the call is now found.
-    @Ignore("reparsing a shifted formula loses its time literals")
     @Test
     public void shiftedColumnInCallBesideTimeLiteral() {
         final Table source = emptyTable(3).update("T = epochSecondsToInstant(1704085200L + ii)");
@@ -1358,9 +1355,6 @@ public class TestFormulaArrayEvaluation {
         assertTableEquals(expected, source.update("R = plus(T_[i-1], 'PT1s')"));
     }
 
-    // TODO BEFORE MERGE: enable once the preparse scanner gives time literals as values the shifted formula's second
-    // compile receives (DH-24517).
-    @Ignore("reparsing a shifted formula loses its time literals")
     @Test
     public void shiftedColumnBesideTimeLiteral() {
         final Table source = emptyTable(3).update("T = epochSecondsToInstant(1704085200L + ii)");
