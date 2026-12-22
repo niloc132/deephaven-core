@@ -291,7 +291,12 @@ public class TestTypeAttributor {
         check(mismatches, "true ? 1 : 2", "true ? 1 : 2:int true:boolean 1:int 2:int");
         check(mismatches, "true ? 1 : 2L", "true ? 1 : 2L:long true:boolean 1:int 2L:long");
         check(mismatches, "true ? 1 : 2.0", "true ? 1 : 2.0:double true:boolean 1:int 2.0:double");
-        check(mismatches, "true ? 'a' : 1", "true ? 'a' : 1:int true:boolean 'a':char 1:int");
+        check(mismatches, "true ? 'a' : 1", "true ? 'a' : 1:char true:boolean 'a':char 1:int");
+        check(mismatches, "true ? 1 : 'a'", "true ? 1 : 'a':char true:boolean 1:int 'a':char");
+        check(mismatches, "true ? (byte) 1 : -2",
+                "true ? (byte) 1 : -2:byte true:boolean (byte) 1:byte 1:int -2:int 2:int");
+        check(mismatches, "true ? 'a' : 70000", "true ? 'a' : 70000:int true:boolean 'a':char 70000:int");
+        check(mismatches, "true ? 'a' : X", "true ? 'a' : X:int true:boolean 'a':char X:int");
         check(mismatches, "true ? 'a' : (char) 1",
                 "true ? 'a' : (char) 1:char true:boolean 'a':char (char) 1:char 1:int");
         check(mismatches, "X > 1 ? B : X", "X > 1 ? B : X:int X > 1:boolean X:int 1:int B:Integer X:int");

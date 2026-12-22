@@ -841,6 +841,12 @@ public final class JavacShaping extends GenericVisitorAdapter<Class<?>, JavacSha
         final Class<?> classA = n.getThenExpr().accept(typeRecorder, args);
         final Class<?> classB = n.getElseExpr().accept(typeRecorder, args);
 
+        final Class<?> narrowed =
+                TypeAttributor.narrowedConditionalType(n.getThenExpr(), classA, n.getElseExpr(), classB);
+        if (narrowed != null) {
+            return narrowed;
+        }
+
         boolean isAssignableFromA = dhqlIsAssignableFrom(classA, classB);
         boolean isAssignableFromB = dhqlIsAssignableFrom(classB, classA);
 

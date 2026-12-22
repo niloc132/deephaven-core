@@ -433,6 +433,11 @@ public final class TypeAttributor {
         if (classA == Boolean.class && classB == boolean.class) {
             classB = Boolean.class;
         }
+        final Class<?> narrowed = narrowedConditionalType(thenExpr, classA, elseExpr, classB);
+        if (narrowed != null) {
+            n.setData(TYPE, narrowed);
+            return;
+        }
         final boolean isAssignableFromA = QueryLanguageParser.dhqlIsAssignableFrom(classA, classB);
         final boolean isAssignableFromB = QueryLanguageParser.dhqlIsAssignableFrom(classB, classA);
         if (isAssignableFromA && isAssignableFromB) {
@@ -445,6 +450,59 @@ public final class TypeAttributor {
             n.setData(FAILURE, new QueryLanguageParser.IncompatibleTypesException(
                     "Incompatible types in condition operation not supported : " + classA + ' ' + classB));
         }
+    }
+
+    /**
+     * The type Java gives a conditional (JLS 15.25) whose one branch is a {@code byte}, {@code short} or {@code char},
+     * or a box of one, and whose other is an {@code int} constant that fits in it: that narrower primitive type. Null
+     * when the branches are not such a pair. A constant here is an integer literal, possibly negated or in parentheses;
+     * a branch {@link OperatorLowering} rewrote is read as written.
+     */
+    public static Class<?> narrowedConditionalType(final Expression thenExpr, final Class<?> thenType,
+            final Expression elseExpr, final Class<?> elseType) {
+        final Class<?> narrowed = narrowedTo(thenType, elseExpr, elseType);
+        return narrowed != null ? narrowed : narrowedTo(elseType, thenExpr, thenType);
+    }
+
+    // type's primitive form when it is byte, short or char and constant is an int constant that fits in it.
+    private static Class<?> narrowedTo(final Class<?> type, final Expression constant, final Class<?> constantType) {
+        final Class<?> primitive = TypeUtils.isBoxedType(type) ? TypeUtils.getUnboxedType(type) : type;
+        if (constantType != int.class
+                || (primitive != byte.class && primitive != short.class && primitive != char.class)) {
+            return null;
+        }
+        final Long value = intConstant(constant);
+        if (value == null) {
+            return null;
+        }
+        final boolean fits = primitive == byte.class ? value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE
+                : primitive == short.class ? value >= Short.MIN_VALUE && value <= Short.MAX_VALUE
+                        : value >= Character.MIN_VALUE && value <= Character.MAX_VALUE;
+        return fits ? primitive : null;
+    }
+
+    // The value of an integer literal, possibly negated or in parentheses, as written or after lowering; null for
+    // anything else.
+    private static Long intConstant(final Expression e) {
+        if (e.containsData(OperatorLowering.LOWERED_FROM)) {
+            final Node original = e.getData(OperatorLowering.LOWERED_FROM);
+            return original instanceof Expression ? intConstant((Expression) original) : null;
+        }
+        if (e.isEnclosedExpr()) {
+            return intConstant(e.asEnclosedExpr().getInner());
+        }
+        if (e.isUnaryExpr() && e.asUnaryExpr().getOperator() == UnaryExpr.Operator.MINUS) {
+            final Long inner = intConstant(e.asUnaryExpr().getExpression());
+            return inner == null ? null : -inner;
+        }
+        if (e.isIntegerLiteralExpr()) {
+            try {
+                return QueryLanguageParser.parseIntegerLiteral(e.asIntegerLiteralExpr().getValue());
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     // The type of the NULL_ constant for other's primitive form, bound as the parser binds the name it creates.

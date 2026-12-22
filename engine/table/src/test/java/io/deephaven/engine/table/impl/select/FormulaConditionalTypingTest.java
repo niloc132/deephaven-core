@@ -29,9 +29,9 @@ import static io.deephaven.util.QueryConstants.NULL_SHORT;
 import static org.junit.Assert.assertEquals;
 
 /**
- * Pins how a conditional mixing {@code char} and {@code int} is typed today. The column takes the parser's wider type
- * ({@code int}) where the JLS says {@code char}, while overloads, concatenation and uninferred generics see the JLS
- * type. Every backend must match until the legacy type can be turned off safely.
+ * Pins how a conditional is typed: as Java types it (JLS 15.25). A {@code byte}, {@code short} or {@code char} branch,
+ * or its box, beside an {@code int} constant that fits in it gives the narrower type, so {@code c ? 'a' : 1} is a
+ * {@code char} and a null branch value stays null.
  */
 public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
 
@@ -45,11 +45,12 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         assertEquals("formula " + expr, Arrays.asList(values), formulaValues(source(), expr));
     }
 
-    // The column is int where the JLS type is char or byte; numeric comparison in a filter agrees.
+    // A constant branch that fits takes the other branch's char or byte type; numeric comparison in a filter agrees.
     @Test
-    public void legacyWiderType() {
-        assertColumn("X > 1 ? 'a' : 1", int.class, 1, 97);
-        assertColumn("X > 1 ? (byte) 1 : 1", int.class, 1, 1);
+    public void constantBranchTakesNarrowerType() {
+        assertColumn("X > 1 ? 'a' : 1", char.class, (char) 1, 'a');
+        assertColumn("X > 1 ? (byte) 1 : 1", byte.class, (byte) 1, (byte) 1);
+        assertColumn("X > 1 ? Character.valueOf('a') : 1", char.class, (char) 1, 'a');
         assertEquals(List.of(1L), filterPositions(source(), "(X > 1 ? 'a' : 1) == 97"));
         assertEquals(List.of(0L, 1L), filterPositions(source(), "(X > 1 ? (byte) 1 : 1) == 1"));
     }
@@ -87,13 +88,13 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         }
     }
 
-    // A generic return the parser infers from its argument carries the legacy int type; one it does not infer is
-    // Object holding the JLS Character.
+    // A generic return the parser infers from its argument carries the char or byte type; one it does not infer is
+    // Object holding the Character.
     @Test
     public void genericReturns() {
-        assertColumn("java.util.Objects.requireNonNull(X > 1 ? 'a' : 1)", int.class, 1, 97);
-        assertColumn("java.util.Objects.requireNonNullElse(X > 1 ? 'a' : 1, 'b')", int.class, 1, 97);
-        assertColumn("java.util.Objects.requireNonNull(X > 1 ? (byte) 1 : 1)", int.class, 1, 1);
+        assertColumn("java.util.Objects.requireNonNull(X > 1 ? 'a' : 1)", char.class, (char) 1, 'a');
+        assertColumn("java.util.Objects.requireNonNullElse(X > 1 ? 'a' : 1, 'b')", char.class, (char) 1, 'a');
+        assertColumn("java.util.Objects.requireNonNull(X > 1 ? (byte) 1 : 1)", byte.class, (byte) 1, (byte) 1);
         assertColumn("java.util.Optional.of(X > 1 ? 'a' : 1).get()", Object.class, (char) 1, 'a');
         assertColumn("java.util.List.of(X > 1 ? 'a' : 1).get(0)", Object.class, (char) 1, 'a');
         assertEquals(List.of(1L),
@@ -101,29 +102,28 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
         assertColumn("java.util.Objects.requireNonNull(X > 1 ? 'a' : 1) + 1", int.class, 2, 98);
     }
 
-    // The parser picks eq(int, int) from the legacy type; javac sees a Character and finds eq(Object, Object) too.
-    // The new backend's result is not decided yet.
+    // The parser infers the generic return as char from its argument and picks eq(int, int); javac sees a Character
+    // and finds eq(Object, Object) too (open item 11: generic inference keeps primitives). Not decided for the new
+    // backend.
     @Test
-    public void legacyGenericIntoEqualityDoesNotCompile() {
+    public void genericIntoEqualityDoesNotCompile() {
         Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
         assertFormulaAndFilterThrow(source(), "java.util.Objects.requireNonNull(X > 1 ? 'a' : 1) == 97",
                 UncheckedDeephavenException.class, "Compilation failed");
     }
 
-    // The column takes the parser's wider type, filled by plain Java widening of javac's narrower one, so a null
-    // short, byte or char in a branch becomes an ordinary int; inside a filter the value keeps javac's type and stays
-    // null. With a long branch both paths widen plainly and lose the null. The new backend's result is not decided.
+    // A short, byte or char branch beside an int constant keeps its type, so its null stays null, in the column as in a
+    // filter. With a long branch the value widens plainly and loses the null.
     @Test
-    public void conditionalWideningLosesNull() {
-        Assume.assumeTrue("not decided for the new backend", backend != Backend.HANDLES);
+    public void constantBranchKeepsNull() {
         QueryScope.addParam("bns", Short.valueOf(NULL_SHORT));
         // row 1 holds each type's null
         final Table nulls = TableTools.newTable(shortCol("S", (short) 1, NULL_SHORT), byteCol("B", (byte) 1, NULL_BYTE),
                 charCol("C", 'a', NULL_CHAR), intCol("I", 1, NULL_INT));
-        assertEquals(Arrays.asList(1, -32768), formulaValues(nulls, "true ? S : 0"));
-        assertEquals(Arrays.asList(1, -128), formulaValues(nulls, "true ? B : 0"));
-        assertEquals(Arrays.asList(97, 65535), formulaValues(nulls, "true ? C : 0"));
-        assertEquals(Arrays.asList(-32768, -32768), formulaValues(nulls, "true ? bns : 0"));
+        assertEquals(Arrays.asList((short) 1, null), formulaValues(nulls, "true ? S : 0"));
+        assertEquals(Arrays.asList((byte) 1, null), formulaValues(nulls, "true ? B : 0"));
+        assertEquals(Arrays.asList('a', null), formulaValues(nulls, "true ? C : 0"));
+        assertEquals(Arrays.asList(null, null), formulaValues(nulls, "true ? bns : 0"));
         for (final String expr : List.of("true ? S : 0", "true ? B : 0", "true ? C : 0")) {
             assertEquals("formula isNull(" + expr + ")", Arrays.asList(false, true),
                     formulaValues(nulls, "isNull(" + expr + ")"));
@@ -191,8 +191,8 @@ public class FormulaConditionalTypingTest extends FormulaBackendTestBase {
                 "X > 1 ? java.math.BigDecimal.ONE : X", "X > 1 ? java.time.Instant.EPOCH : `s`", "X > 1 ? 'a' : `s`",
                 "X > 1 ? Z : `s`", "X > 1 ? IA : IV",
                 // boxes of different numeric types
-                "X > 1 ? Boxes.box(X) : Long.valueOf(2L)", "X > 1 ? Boxes.box(X) : 2L", "X > 1 ? Boxes.box(X) : 2.5",
-                "X > 1 ? Character.valueOf('a') : 1")) {
+                "X > 1 ? Boxes.box(X) : Long.valueOf(2L)", "X > 1 ? Boxes.box(X) : 2L",
+                "X > 1 ? Boxes.box(X) : 2.5")) {
             assertIncompatible("formula " + expr, formulaFailure(mixed(), expr));
             final String predicate = "java.util.Objects.equals((" + expr + "), null)";
             assertIncompatible("filter " + predicate, filterFailure(mixed(), predicate));

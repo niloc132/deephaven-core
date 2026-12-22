@@ -355,9 +355,10 @@ public class FormulaDifferentialTest {
     static final String KERNEL_MIXED_ARRAYS = "kernel-mixed-column-arrays";
 
     /**
-     * A conditional typed wider by the parser than by javac ({@code c ? S : 0} is int to the parser, short to javac)
-     * fills the formula's column by plain Java widening, so a null short becomes -32768, not null, while the filter
-     * sees the null. Known, pinned in {@code FormulaConditionalTypingTest} (Colin, 2026-12-11).
+     * A conditional typed wider by the parser than by javac fills the formula's column by plain Java widening, so a
+     * null short becomes -32768, not null, while the filter sees the null. The parser narrows a branch beside an int
+     * literal as javac does, but not beside a wider constant expression: {@code c ? S : 1 + 1} is int to the parser,
+     * short to javac. Known (Colin, 2026-12-11; narrowing beside a literal, 2026-12-22).
      */
     static final String CONDITIONAL_NULL_WIDENING = "conditional-null-widening";
 
